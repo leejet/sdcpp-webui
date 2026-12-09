@@ -127,8 +127,16 @@ export function listDglScripts(): Promise<{ directory: string; scripts: string[]
     return fetchJson("", dglPath + "/scripts", { cache: "no-store" });
 }
 
+export function listDglTemplates(): Promise<{ templates: string[] }> {
+    return fetchJson("", dglPath + "/templates");
+}
+
 export function loadDglScript(name: string): Promise<{ source: string }> {
     return fetchJson("", dglPath + "/script?" + new URLSearchParams({ name }), { cache: "no-store" });
+}
+
+export function loadDglTemplate(id: string): Promise<{ source: string }> {
+    return fetchJson("", dglPath + "/template?" + new URLSearchParams({ id }));
 }
 
 export function saveDglScript(name: string, source: string, previousSource?: string): Promise<{ name: string }> {

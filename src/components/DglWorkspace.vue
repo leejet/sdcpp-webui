@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { getCapabilities, getJob, listDglScripts, loadDglScript, saveDglScript, submitDglJob } from "../lib/api";
+import { getCapabilities, getJob, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
 import { createStoredRef } from "../lib/settings";
 import type { DglJob, MediaOutput } from "../lib/types";
 import DglEditor from "./DglEditor.vue";
@@ -12,11 +12,15 @@ const emit = defineEmits<{ (event: "expand-image", src: string, alt: string): vo
 const starter = '# version: 0.0.0\n\nfn main() {\n    return "Hello, DGL"\n}\n';
 const directory = ref("");
 const files = ref<string[]>([]);
+const templates = ref<string[]>([]);
+const templateError = ref("");
 const fileSearch = ref("");
-const name = ref("untitled.dgl");
 const source = ref(starter);
 const lastOpened = createStoredRef("sdcpp-webui-dgl-last-script", "", (value: unknown) => typeof value === "string" ? value : "");
-const openedName = ref("");
+type DocumentKind = "draft" | "script" | "template";
+const opened = ref<{ kind: DocumentKind; id: string }>({ kind: "draft", id: "untitled.dgl" });
+const openedName = computed(() => opened.value.kind === "script" ? opened.value.id : "");
+const openedTemplate = computed(() => opened.value.kind === "template" ? opened.value.id : "");
 const cleanSource = ref(source.value);
 const busy = ref(false);
 const fileError = ref("");
@@ -40,6 +44,7 @@ const canViewMedia = computed(() => props.active && mediaAllowed.value && mediaE
 const outputRevision = ref(0);
 const searchTerm = computed(() => fileSearch.value.trim().toLowerCase());
 const visibleFiles = computed(() => files.value.filter((file) => file.toLowerCase().includes(searchTerm.value)));
+const visibleTemplates = computed(() => templates.value.filter((template) => template.toLowerCase().includes(searchTerm.value)));
 const modified = computed(() => source.value !== cleanSource.value);
 const runResult = computed(() => {
     const result = job.value?.status === "completed" ? job.value.result : null;
@@ -65,12 +70,11 @@ async function fileAction(action: () => Promise<void>): Promise<void> {
     }
 }
 
-function setDocument(file: string, text: string, saved: boolean, replaceEditor = true): void {
-    name.value = file;
+function setDocument(id: string, text: string, kind: DocumentKind, replaceEditor = true): void {
     source.value = text;
     cleanSource.value = text;
-    openedName.value = saved ? file : "";
-    if (saved) lastOpened.value = file;
+    opened.value = { kind, id };
+    if (kind === "script") lastOpened.value = id;
     if (replaceEditor) documentRevision.value += 1;
 }
 
@@ -84,20 +88,23 @@ function nextName(stem: string): string {
 
 function refreshFiles(restoreLast = false): Promise<void> {
     return fileAction(async () => {
-        const response = await listDglScripts();
-        directory.value = response.directory;
-        files.value = response.scripts;
-        if (restoreLast && lastOpened.value && !openedName.value && !modified.value) {
+        const [scripts, catalog] = await Promise.allSettled([listDglScripts(), listDglTemplates()]);
+        templates.value = catalog.status === "fulfilled" ? catalog.value.templates : [];
+        templateError.value = catalog.status === "rejected" ? describeError(catalog.reason) : "";
+        if (scripts.status === "rejected") throw scripts.reason;
+        directory.value = scripts.value.directory;
+        files.value = scripts.value.scripts;
+        if (restoreLast && lastOpened.value && opened.value.kind === "draft" && !modified.value) {
             const name = lastOpened.value;
             if (files.value.includes(name)) {
                 const script = await loadDglScript(name);
-                setDocument(name, script.source, true);
+                setDocument(name, script.source, "script");
                 return;
             }
             lastOpened.value = "";
         }
-        if (!openedName.value && !modified.value && name.value === "untitled.dgl") {
-            setDocument(nextName("untitled"), source.value, false);
+        if (opened.value.kind === "draft" && !modified.value && opened.value.id === "untitled.dgl") {
+            setDocument(nextName("untitled"), source.value, "draft");
         }
     });
 }
@@ -109,7 +116,7 @@ function mayReplaceDocument(): boolean {
 function newScript(): void {
     if (!mayReplaceDocument()) return;
     fileError.value = "";
-    setDocument(nextName("untitled"), starter, false);
+    setDocument(nextName("untitled"), starter, "draft");
     void nextTick(() => editor.value?.focus());
 }
 
@@ -117,28 +124,38 @@ function openScript(file: string): Promise<void> | undefined {
     if (file === openedName.value || !mayReplaceDocument()) return;
     return fileAction(async () => {
         const response = await loadDglScript(file);
-        setDocument(file, response.source, true);
+        setDocument(file, response.source, "script");
+    });
+}
+
+function openTemplate(id: string): Promise<void> | undefined {
+    if (id === openedTemplate.value || !mayReplaceDocument()) return;
+    return fileAction(async () => {
+        const response = await loadDglTemplate(id);
+        setDocument(id, response.source, "template");
     });
 }
 
 function showSaveAs(): void {
     if (busy.value || !saveNameDialog.value) return;
     fileError.value = "";
-    saveName.value = openedName.value ? nextName(openedName.value.slice(0, -".dgl".length) + "-copy") : name.value;
+    const path = opened.value.id;
+    const stem = path.slice(0, -".dgl".length);
+    saveName.value = openedName.value ? nextName(stem + "-copy") : openedTemplate.value ? nextName(stem) : path;
     saveNameDialog.value.showModal();
     namingFile.value = true;
     void nextTick(() => saveNameInput.value?.select());
 }
 
 function saveScript(requested: string): Promise<void> | undefined {
-    const filename = requested.trim();
-    if (!filename) return;
-    const target = filename.endsWith(".dgl") ? filename : filename + ".dgl";
+    const path = requested === openedName.value ? requested : requested.trim();
+    if (!path) return;
+    const target = path.endsWith(".dgl") ? path : path + ".dgl";
     return fileAction(async () => {
         const text = source.value;
         const saved = await saveDglScript(target, text, target === openedName.value ? cleanSource.value : undefined);
         if (!files.value.includes(saved.name)) files.value = [...files.value, saved.name].sort();
-        setDocument(saved.name, text, true, false);
+        setDocument(saved.name, text, "script", false);
         saveNameDialog.value?.close();
     });
 }
@@ -206,17 +223,20 @@ onBeforeUnmount(() => runAbort?.abort());
 
 <template>
     <main class="dgl-workspace" aria-label="DGL workspace">
-        <aside class="panel dgl-files" aria-label="Script files">
+        <aside class="panel dgl-files" aria-label="Scripts and templates">
             <div class="dgl-heading">
                 <h1>DGL scripts</h1>
-                <button class="btn-secondary" type="button" :disabled="busy" @click="newScript">New</button>
             </div>
             <div class="dgl-directory">
                 <code :title="directory">{{ directory }}</code>
                 <button class="btn-ghost" type="button" :disabled="busy" @click="refreshFiles()">Refresh</button>
             </div>
-            <div v-if="files.length" class="field dgl-file-search">
-                <input v-model="fileSearch" type="search" placeholder="Search scripts" aria-label="Search scripts" />
+            <div v-if="files.length || templates.length" class="field dgl-file-search">
+                <input v-model="fileSearch" type="search" placeholder="Search scripts and templates" aria-label="Search scripts and templates" />
+            </div>
+            <div class="dgl-heading dgl-personal-heading">
+                <h2>My scripts</h2>
+                <button class="btn-secondary" type="button" :disabled="busy" @click="newScript">New</button>
             </div>
             <ul v-if="visibleFiles.length">
                 <li v-for="file in visibleFiles" :key="file">
@@ -224,13 +244,24 @@ onBeforeUnmount(() => runAbort?.abort());
                 </li>
             </ul>
             <p v-else-if="!busy && !fileError">{{ files.length ? 'No matching scripts.' : 'No saved scripts.' }}</p>
+            <template v-if="templates.length || templateError">
+                <h2>Templates</h2>
+                <p v-if="templateError" class="status-message status-message--error" role="alert">{{ templateError }}</p>
+                <ul v-else-if="visibleTemplates.length">
+                    <li v-for="id in visibleTemplates" :key="id">
+                        <button class="dgl-file" type="button" :aria-current="openedTemplate === id ? 'true' : undefined" :disabled="busy" @click="openTemplate(id)">{{ id }}</button>
+                    </li>
+                </ul>
+                <p v-else>No matching templates.</p>
+            </template>
         </aside>
 
         <section class="panel dgl-editor" aria-label="Script editor" @keydown="editKeydown">
             <div class="dgl-toolbar">
                 <div class="dgl-document">
-                    <h2 :title="name">{{ name }}</h2>
-                    <span v-if="modified || !openedName" class="dgl-dirty" role="img" aria-label="Unsaved changes" title="Unsaved changes"></span>
+                    <h2 :title="opened.id">{{ opened.id }}</h2>
+                    <span v-if="openedTemplate" class="dgl-unsaved">Template</span>
+                    <span v-if="modified || opened.kind === 'draft'" class="dgl-dirty" role="img" aria-label="Unsaved changes" title="Unsaved changes"></span>
                 </div>
                 <div class="dgl-toolbar__actions">
                     <label v-if="mediaAllowed" class="dgl-media-toggle"><input v-model="mediaEnabled" type="checkbox" /> Media view</label>
@@ -257,12 +288,13 @@ onBeforeUnmount(() => runAbort?.abort());
         <dialog ref="saveNameDialog" class="generation-details dgl-save-dialog" aria-labelledby="dgl-save-title"
             @cancel="busy && $event.preventDefault()" @close="namingFile = false; fileError = ''">
             <div class="generation-details__header">
-                <h2 id="dgl-save-title">Save script as</h2>
+                <h2 id="dgl-save-title">{{ openedTemplate ? 'Save as personal script' : 'Save script as' }}</h2>
             </div>
             <form class="generation-details__body dgl-save-form" @submit.prevent="saveScript(saveName)">
+                <p v-if="directory" class="dgl-save-directory">Save to <code>{{ directory }}</code></p>
                 <div class="field">
-                    <label for="dgl-save-name">File name</label>
-                    <input id="dgl-save-name" ref="saveNameInput" v-model="saveName" :disabled="busy" autocomplete="off" required autofocus />
+                    <label for="dgl-save-name">Script path</label>
+                    <input id="dgl-save-name" ref="saveNameInput" v-model="saveName" :disabled="busy" placeholder="folder/example.dgl" autocomplete="off" required autofocus />
                 </div>
                 <p v-if="fileError" class="status-message status-message--error" role="alert">{{ fileError }}</p>
                 <div class="dgl-save-actions">
@@ -315,11 +347,14 @@ onBeforeUnmount(() => runAbort?.abort());
 }
 .dgl-heading, .dgl-directory, .dgl-result__shape { justify-content: space-between; }
 .dgl-heading h1 { margin: 0; font-size: 15px; }
+.dgl-files h2 { margin: 12px 0 4px; font-size: 13px; }
+.dgl-personal-heading { margin: 8px 0 4px; }
+.dgl-personal-heading h2 { margin: 0; }
 .dgl-directory { margin: 6px 0; font-size: 12px; color: var(--muted); }
 .dgl-directory code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dgl-file-search { margin: 8px 0; }
 .dgl-file-search input { min-width: 0; padding: 6px 8px; font-size: 12px; }
-.dgl-files ul { padding: 0; margin: 0; list-style: none; max-height: 67dvh; overflow: auto; }
+.dgl-files ul { padding: 0; margin: 0; list-style: none; max-height: 38dvh; overflow: auto; }
 .dgl-file {
     background: transparent;
     border: 0;
@@ -342,6 +377,7 @@ onBeforeUnmount(() => runAbort?.abort());
 .dgl-workspace p { font-size: 13px; }
 .dgl-progress { margin-top: 8px; }
 .dgl-save-form { display: grid; gap: 14px; }
+.dgl-save-directory { margin: 0; overflow-wrap: anywhere; }
 .dgl-save-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .dgl-result { padding: 12px 0; border-top: 1px solid var(--border); }
 .dgl-result:first-of-type { margin-top: 12px; }
