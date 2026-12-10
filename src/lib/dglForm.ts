@@ -27,7 +27,7 @@ export type DglNumberInput = DglVariableField & {
 export type DglModelInput = DglVariableField & {
     type: "model";
     defaultValue: string;
-    category?: string;
+    categories?: string[];
 };
 
 export type DglChoiceInput = DglVariableField & {
@@ -71,6 +71,15 @@ function stringOption(options: Record<string, unknown>, key: string): string | u
     if (value === undefined) return;
     if (typeof value !== "string" || !value.trim()) throw new Error(`"${key}" must be a nonempty string.`);
     return value;
+}
+
+function modelCategories(value: unknown): string[] | undefined {
+    if (value === undefined) return;
+    const list = Array.isArray(value) ? value : [value];
+    if (!list.length || list.some((item) => typeof item !== "string" || !item.trim())) {
+        throw new Error('"category" must be a nonempty string or a nonempty list of strings.');
+    }
+    return list;
 }
 
 function fieldName(options: Record<string, unknown>): string {
@@ -125,7 +134,7 @@ function scalarInput(options: Record<string, unknown>, line: number, sourceLine:
             break;
         case "model":
             if (literal.startsWith('"')) {
-                return { ...field, type, defaultValue: JSON.parse(literal), category: stringOption(options, "category") };
+                return { ...field, type, defaultValue: JSON.parse(literal), categories: modelCategories(options.category) };
             }
             break;
         case "checkbox":

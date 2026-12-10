@@ -490,9 +490,9 @@ function mediaPreview(input: DglMediaInput) {
 }
 
 function modelOptions(input: DglFormInput): { value: string; label: string }[] {
-    const category = input.type === "model" ? input.category : undefined;
+    const categories = input.type === "model" ? input.categories : undefined;
     const options = (modelFiles.value ?? [])
-        .filter((file) => file.path && (!category || file.category === category))
+        .filter((file) => file.path && (!categories || categories.includes(file.category)))
         .map((file) => ({ value: file.path!, label: file.name || file.id }));
     const current = String(fieldValue(input as Exclude<DglFormInput, { type: "file" }>));
     if (current && !options.some((option) => option.value === current)) options.unshift({ value: current, label: current });
