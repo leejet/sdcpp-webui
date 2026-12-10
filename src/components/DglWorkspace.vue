@@ -12,6 +12,7 @@ import ChevronIcon from "./ChevronIcon.vue";
 import DglEditor from "./DglEditor.vue";
 import DglNumberField from "./DglNumberField.vue";
 import DglMediaFile from "./DglMediaFile.vue";
+import GeneratingCanvas from "./GeneratingCanvas.vue";
 import DglResult from "./DglResult.vue";
 import GenerationProgress from "./GenerationProgress.vue";
 import SearchableSelect from "./SearchableSelect.vue";
@@ -162,6 +163,20 @@ const outputFiles = computed(() => {
 const outputPlaceholder = computed(() => {
     const labels = form.value?.outputs.map((output) => output.label) ?? [];
     return labels.length ? labels.join(", ") : "Results";
+});
+const generatingLabel = computed(() => {
+    if (job.value?.status === "queued") return "Waiting in queue";
+    const output = form.value?.outputs.find((item) => item.binding === "file");
+    const kind = output?.binding === "file" ? parseDglMediaPath(output.path, mediaOutput.value)?.kind : undefined;
+    return kind === "image" ? "Creating image" : kind === "video" || kind === "avi" ? "Creating video" : "Running script";
+});
+const generatingRatio = computed(() => {
+    const size = (name: string) => {
+        const input = form.value?.inputs.find((item) => item.name === name && item.type === "integer");
+        return input && input.type === "integer" ? Number(fieldValue(input)) : NaN;
+    };
+    const ratio = size("width") / size("height");
+    return Number.isFinite(ratio) && ratio > 0 ? Math.min(Math.max(ratio, 0.25), 4) : 1;
 });
 const runResult = computed(() => {
     const result = job.value?.status === "completed" ? job.value.result : null;
@@ -678,6 +693,10 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                         <DglResult :result="formResult" :fields="resultFields?.length ? resultFields : undefined" :files="outputFiles"
                             @expand-image="(src, alt) => emit('expand-image', src, alt)" />
                     </div>
+                    <div v-else-if="running" class="dgl-output__generating"
+                        :style="{ aspectRatio: String(generatingRatio), width: `min(100%, ${Math.round(480 * generatingRatio)}px)` }">
+                        <GeneratingCanvas :label="generatingLabel" />
+                    </div>
                     <div v-else class="dgl-output__empty">
                         <span>{{ outputPlaceholder + ' will appear here.' }}</span>
                         <small>Choose Run or press Ctrl / ⌘ + Enter.</small>
@@ -914,6 +933,7 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
 .dgl-output__empty { align-content: center; gap: 6px; }
 .dgl-output__empty :is(span, small) { justify-self: center; padding: 3px 10px; border-radius: 999px; background: var(--panel); }
 .dgl-output__empty small { font-size: 11px; }
+.dgl-output__generating { flex: none; max-height: 480px; margin-inline: auto; border-radius: var(--radius-sm); overflow: hidden; }
 .dgl-output__results { flex: 0 1 auto; min-width: 0; min-height: 0; margin-inline: -16px; padding-inline: 16px; overflow: hidden auto; }
 .dgl-output__results :deep(.dgl-result:first-of-type) { margin-top: 0; padding-top: 0; border-top: 0; }
 

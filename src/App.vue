@@ -16,6 +16,7 @@ import MediaDropzone from "./components/MediaDropzone.vue";
 import StatusChip from "./components/StatusChip.vue";
 import GenerationProgress from "./components/GenerationProgress.vue";
 import ImageCompare from "./components/ImageCompare.vue";
+import GeneratingCanvas from "./components/GeneratingCanvas.vue";
 import DglWorkspace from "./components/DglWorkspace.vue";
 import { cancelJob, getCapabilities, getJob, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
 import { applyRecipeDefaults, buildRequestBodyForMode, createBlankForm, formFromCapabilities } from "./lib/form";
@@ -1062,6 +1063,9 @@ onBeforeUnmount(() => {
                         <div class="hero-frame__preview-overlay">
                             <span class="hero-frame__preview-label">Preview</span>
                         </div>
+                    </div>
+                    <div v-else-if="currentStatus === 'queued' || currentStatus === 'generating'" class="hero-frame hero-frame--generating">
+                        <GeneratingCanvas :label="currentStatus === 'queued' ? 'Waiting in queue' : currentJobKind === 'vid_gen' ? 'Creating video' : 'Creating image'" />
                     </div>
                     <div v-else-if="videoPreviewSrc" class="hero-frame hero-frame--media">
                         <video class="hero-frame__video" :src="videoPreviewSrc" controls autoplay loop muted playsinline />
