@@ -20,6 +20,7 @@ import DglWorkspace from "./components/DglWorkspace.vue";
 import { cancelJob, getCapabilities, getJob, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
 import { applyRecipeDefaults, buildRequestBodyForMode, createBlankForm, formFromCapabilities } from "./lib/form";
 import { availableCacheModes, featuresForMode, supportsEta, supportsFlowShift, usesSCM } from "./lib/generation-features";
+import { dglSessionKey } from "./lib/dglSession";
 import { assignImageEntries, clearImageEntries, filesToImageEntries, removeImageEntry } from "./lib/images";
 import { createStoredRef, normalizePollIntervalMs, normalizePreviewInterval } from "./lib/settings";
 import { getNotificationPermission, isNotificationSupported, requestNotificationPermission, sendBrowserNotification } from "./lib/notifications";
@@ -67,8 +68,8 @@ const notificationStatusMessage = computed(() => {
 });
 const settingsOpen = ref(false);
 const settingsDialog = ref<HTMLDialogElement>();
-const dglOpen = ref(false);
-const dglVisited = ref(false);
+const dglOpen = createStoredRef(dglSessionKey("open"), false, (value: unknown) => value === true, "sessionStorage");
+const dglVisited = ref(dglOpen.value);
 const { theme, resolvedTheme, toggleTheme } = useTheme();
 const themeToggleLabel = computed(() => resolvedTheme.value === "dark" ? "Switch to light mode" : "Switch to dark mode");
 const generationMode = ref<GenerationMode>("image");

@@ -294,7 +294,8 @@ export interface Recipe {
   effective_features?: GenerationFeatures;
   slots: { id: string; label: string; category: string; categories?: string[]; required: boolean }[];
 }
-export interface ModelFile { id: string; name?: string; category: string; }
+export interface MediaFile { root: string; path: string; kind: "image" | "video" | "audio"; }
+export interface ModelFile { id: string; name?: string; category: string; path?: string; }
 export interface CatalogError { file: string; message: string; }
 export interface DglOutput {
     name: string;
@@ -307,9 +308,16 @@ export interface DglOutput {
 
 export interface DglMedia {
     name: string;
-    mime_type: "image/png" | "video/webm" | "video/x-msvideo";
+    mime_type: "image/png" | "image/jpeg" | "image/webp" |
+        "video/webm" | "video/x-msvideo" | "video/mp4" |
+        "audio/wav" | "audio/flac" | "audio/mpeg" | "audio/mp4";
     b64_json?: string;
     error?: { code: string; message: string };
+}
+
+export interface DglJobInput {
+    type: "string" | "bytes";
+    value: string;
 }
 
 export interface DglJob extends Omit<ProgressJob, "preview"> {

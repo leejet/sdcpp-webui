@@ -1,27 +1,40 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { getCapabilities, getJob, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
+import { getCapabilities, getJob, getMediaFiles, getModelFiles, mediaViewUrl, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
+import { dglInputKey, hasDglNumberSpecifier, isDglFormValueStale, parseDglForm, writeDglFormValue, prepareDglFormRun, readDglStringVariable, type DglForm, type DglFormInput, type DglMediaInput, type DglFormOutput, type DglFormValue } from "../lib/dglForm";
+import { parseDglMediaPath, type DglMediaKind } from "../lib/dglMedia";
+import { describeDglNumberRules, validateDglNumber } from "../lib/dglNumbers";
+import { dglSessionKey, normalizeDglSession, type DglDocument, type DglDocumentKind, type DglSession } from "../lib/dglSession";
 import { createStoredRef } from "../lib/settings";
-import type { DglJob, MediaOutput } from "../lib/types";
+import type { DglJob, MediaFile, MediaOutput, ModelFile } from "../lib/types";
+import AutosizeTextarea from "./AutosizeTextarea.vue";
+import ChevronIcon from "./ChevronIcon.vue";
 import DglEditor from "./DglEditor.vue";
+import DglNumberField from "./DglNumberField.vue";
+import DglMediaFile from "./DglMediaFile.vue";
+import DglResult from "./DglResult.vue";
 import GenerationProgress from "./GenerationProgress.vue";
+import SearchableSelect from "./SearchableSelect.vue";
+import UploadCard from "./UploadCard.vue";
 
 const props = defineProps<{ active: boolean; pollIntervalMs: number; serverAuthRevision: number }>();
 const emit = defineEmits<{ (event: "expand-image", src: string, alt: string): void }>();
 
 const starter = '# version: 0.0.0\n\nfn main() {\n    return "Hello, DGL"\n}\n';
+const session = createStoredRef<DglSession | null>(dglSessionKey("workspace"), null, normalizeDglSession, "sessionStorage");
+const restored = session.value;
+let reloadOpened = !!restored && restored.cleanSource === undefined && restored.document.kind !== "draft";
 const directory = ref("");
 const files = ref<string[]>([]);
 const templates = ref<string[]>([]);
 const templateError = ref("");
 const fileSearch = ref("");
-const source = ref(starter);
+const source = ref(restored?.source ?? starter);
 const lastOpened = createStoredRef("sdcpp-webui-dgl-last-script", "", (value: unknown) => typeof value === "string" ? value : "");
-type DocumentKind = "draft" | "script" | "template";
-const opened = ref<{ kind: DocumentKind; id: string }>({ kind: "draft", id: "untitled.dgl" });
+const opened = ref<DglDocument>(restored?.document ?? { kind: "draft", id: "untitled.dgl" });
 const openedName = computed(() => opened.value.kind === "script" ? opened.value.id : "");
 const openedTemplate = computed(() => opened.value.kind === "template" ? opened.value.id : "");
-const cleanSource = ref(source.value);
+const cleanSource = ref(restored?.cleanSource ?? source.value);
 const busy = ref(false);
 const fileError = ref("");
 const saveNameDialog = ref<HTMLDialogElement>();
@@ -35,23 +48,125 @@ const resultDialog = ref<HTMLDialogElement>();
 const resultDialogOpen = ref(false);
 const editor = ref<InstanceType<typeof DglEditor>>();
 const documentRevision = ref(0);
+const view = ref<DglSession["view"]>(restored?.view ?? "script");
+const formValues = ref(new Map<string, DglFormValue>(restored?.formValues));
+type DglRunOutput = DglFormOutput & { before?: { file?: File; path?: string; label: string } };
+const submittedRun = ref<{ revision: number; source: string; outputs?: DglRunOutput[] }>();
+const runFileUrls = new Map<File, string>();
+const modelFiles = ref<ModelFile[]>();
+const modelFilesError = ref("");
 let runAbort: AbortController | undefined;
+const previewFiles = new Map<string, { file: File; url: string }>();
 
 const mediaAllowed = ref(false);
 const mediaOutput = ref<MediaOutput>();
 const mediaEnabled = createStoredRef("sdcpp-webui-dgl-media-view", true, (value: unknown) => value !== false);
 const canViewMedia = computed(() => props.active && mediaAllowed.value && mediaEnabled.value);
 const outputRevision = ref(0);
+const sectionOpen = createStoredRef("sdcpp-webui-dgl-sections", { scripts: true, templates: true }, (value: unknown) => {
+    const state = value as { scripts?: unknown; templates?: unknown } | null;
+    return { scripts: state?.scripts !== false, templates: state?.templates !== false };
+});
+const scriptsExpanded = computed(() => sectionOpen.value.scripts || !!searchTerm.value);
+const templatesExpanded = computed(() => sectionOpen.value.templates || !!searchTerm.value);
+const uploadPreviews = ref(new Map<string, string>());
 const searchTerm = computed(() => fileSearch.value.trim().toLowerCase());
 const visibleFiles = computed(() => files.value.filter((file) => file.toLowerCase().includes(searchTerm.value)));
 const visibleTemplates = computed(() => templates.value.filter((template) => template.toLowerCase().includes(searchTerm.value)));
 const modified = computed(() => source.value !== cleanSource.value);
+const formState = computed<{ form?: DglForm; error?: string }>(() => {
+    try {
+        return { form: parseDglForm(source.value) ?? undefined };
+    } catch (error) {
+        return { error: describeError(error) };
+    }
+});
+const form = computed(() => formState.value.form);
+const showForm = computed(() => view.value === "form" && !!form.value);
+const currentRun = computed(() => submittedRun.value?.revision === documentRevision.value ? submittedRun.value : undefined);
+const showRun = computed(() => !showForm.value || !!currentRun.value);
+const canRun = computed(() => !busy.value && !running.value && !!source.value.trim());
+const modelInputs = computed(() => form.value?.inputs.filter((input) => input.type === "model") ?? []);
+const textInputs = computed(() => form.value?.inputs.filter((input) => input.type === "text" || input.type === "textarea" || input.type === "file"
+    || isMediaInput(input)) ?? []);
+const hasMediaInputs = computed(() => textInputs.value.some(isMediaInput));
+const mediaFiles = ref<MediaFile[]>();
+const mediaFilesError = ref("");
+const paramInputs = computed(() => form.value?.inputs.filter((input) => input.type === "integer" || input.type === "number" || input.type === "checkbox"
+    || input.type === "select" || input.type === "sampler" || input.type === "scheduler") ?? []);
+const samplerNames = ref<string[]>([]);
+const schedulerNames = ref<string[]>([]);
+const firstTextarea = computed(() => textInputs.value.find((input) => input.type === "textarea"));
+const fieldErrors = computed(() => {
+    const errors = new Map<string, string>();
+    for (const input of paramInputs.value) {
+        if (input.type !== "integer" && input.type !== "number") continue;
+        try {
+            validateDglNumber(input.type, String(fieldValue(input)), input.rules, input.label);
+        } catch (error) {
+            errors.set(dglInputKey(input), describeError(error));
+        }
+    }
+    return errors;
+});
+const canRunForm = computed(() => canRun.value && !fieldErrors.value.size);
+const formResult = computed(() => {
+    const result = currentRun.value?.outputs && job.value?.status === "completed" ? job.value.result : null;
+    return result && (currentRun.value!.outputs!.length || runResult.value) ? result : null;
+});
+const savedPaths = computed(() => {
+    const run = currentRun.value;
+    const result = run && job.value?.status === "completed" ? job.value.result : null;
+    const paths: Record<string, string> = {};
+    if (!run || !result) return paths;
+    const values = new Map<string, string>();
+    for (const output of result.outputs) {
+        if (typeof output.value === "string") values.set(output.name, output.value);
+    }
+    const fields = new Map<string, string>();
+    for (const output of run.outputs ?? []) {
+        if (output.binding === "file") fields.set(output.name, output.result ?? output.name);
+    }
+    for (const name of values.keys()) {
+        if (!fields.has(name)) fields.set(name, name);
+    }
+    for (const [variable, field] of fields) {
+        const value = values.get(field);
+        const literal = readDglStringVariable(run.source, variable);
+        if (value !== undefined && literal !== undefined) paths[literal] = value;
+    }
+    return paths;
+});
+const resultFields = computed(() => currentRun.value?.outputs?.map((output) =>
+    output.binding === "file" ? { ...output, path: savedPaths.value[output.path] ?? output.path } : output));
+const outputFiles = computed(() => {
+    const files: Record<string, { url: string; kind: DglMediaKind; compareUrl?: string; compareLabel?: string }> = {};
+    if (!mediaAllowed.value) return files;
+    for (const output of currentRun.value?.outputs ?? []) {
+        if (output.binding !== "file") continue;
+        const path = savedPaths.value[output.path] ?? (hasDglNumberSpecifier(output.path) ? undefined : output.path);
+        const file = path === undefined ? undefined : parseDglMediaPath(path, mediaOutput.value);
+        if (!file) continue;
+        const before = output.before;
+        let compareUrl: string | undefined;
+        if (before?.file) {
+            compareUrl = runFileUrls.get(before.file);
+        } else if (before?.path) {
+            const source = parseDglMediaPath(before.path, mediaOutput.value);
+            if (source?.kind === "image") compareUrl = mediaViewUrl(source.root, source.path, source.root === "output" ? outputRevision.value : 0);
+        }
+        files[output.name] = { url: mediaViewUrl(file.root, file.path, outputRevision.value), kind: file.kind, compareUrl, compareLabel: before?.label };
+    }
+    return files;
+});
+const outputPlaceholder = computed(() => {
+    const labels = form.value?.outputs.map((output) => output.label) ?? [];
+    return labels.length ? labels.join(", ") : "Results";
+});
 const runResult = computed(() => {
     const result = job.value?.status === "completed" ? job.value.result : null;
     return result && (result.outputs.length || result.media.length) ? result : null;
 });
-
-const dtypeNames: Record<number, string> = { 1: "u8", 2: "i32", 3: "i64", 4: "f32", 5: "f64" };
 
 function describeError(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -70,12 +185,47 @@ async function fileAction(action: () => Promise<void>): Promise<void> {
     }
 }
 
-function setDocument(id: string, text: string, kind: DocumentKind, replaceEditor = true): void {
+function setDocument(id: string, text: string, kind: DglDocumentKind, replaceEditor = true): void {
+    reloadOpened = false;
     source.value = text;
     cleanSource.value = text;
     opened.value = { kind, id };
     if (kind === "script") lastOpened.value = id;
-    if (replaceEditor) documentRevision.value += 1;
+    if (replaceEditor) {
+        documentRevision.value += 1;
+        formValues.value.clear();
+        view.value = form.value ? "form" : "script";
+    }
+}
+
+function setField(input: DglFormInput, value: DglFormValue): void {
+    formValues.value.set(dglInputKey(input), value);
+    const next = writeDglFormValue(source.value, input, value);
+    if (next !== source.value) source.value = next;
+}
+
+function fieldValue(input: Exclude<DglFormInput, { type: "file" }>): string | boolean {
+    const value = formValues.value.get(dglInputKey(input));
+    return typeof value === "string" || typeof value === "boolean" ? value : input.defaultValue;
+}
+
+function numberHint(input: DglFormInput): string {
+    return input.type === "integer" || input.type === "number" ? describeDglNumberRules(input.type, input.rules) : "";
+}
+
+function fileLabel(path: string): { folder: string; name: string } {
+    const slash = path.lastIndexOf("/") + 1;
+    return { folder: path.slice(0, slash), name: path.slice(slash) };
+}
+
+function uploadedFile(input: DglFormInput): File | undefined {
+    const value = formValues.value.get(dglInputKey(input));
+    return value instanceof File ? value : undefined;
+}
+
+function selectFormFile(input: DglFormInput, files: FileList): void {
+    const file = files[0];
+    if (file) formValues.value.set(dglInputKey(input), file);
 }
 
 function nextName(stem: string): string {
@@ -94,7 +244,13 @@ function refreshFiles(restoreLast = false): Promise<void> {
         if (scripts.status === "rejected") throw scripts.reason;
         directory.value = scripts.value.directory;
         files.value = scripts.value.scripts;
-        if (restoreLast && lastOpened.value && opened.value.kind === "draft" && !modified.value) {
+        if (reloadOpened && !modified.value && opened.value.kind !== "draft") {
+            const { id, kind } = opened.value;
+            const response = await (kind === "script" ? loadDglScript(id) : loadDglTemplate(id));
+            setDocument(id, response.source, kind, false);
+            return;
+        }
+        if (restoreLast && !session.value && lastOpened.value && opened.value.kind === "draft" && !modified.value) {
             const name = lastOpened.value;
             if (files.value.includes(name)) {
                 const script = await loadDglScript(name);
@@ -103,7 +259,7 @@ function refreshFiles(restoreLast = false): Promise<void> {
             }
             lastOpened.value = "";
         }
-        if (opened.value.kind === "draft" && !modified.value && opened.value.id === "untitled.dgl") {
+        if (!session.value && opened.value.kind === "draft" && !modified.value && opened.value.id === "untitled.dgl") {
             setDocument(nextName("untitled"), source.value, "draft");
         }
     });
@@ -185,15 +341,46 @@ function showRunResult(): void {
 }
 
 async function runScript(): Promise<void> {
-    if (running.value || !source.value.trim()) return;
+    if (!canRun.value || (showForm.value && !canRunForm.value)) return;
     resultDialog.value?.close();
     const abort = new AbortController();
+    const currentForm = showForm.value ? form.value : undefined;
+    const script = source.value;
+    for (const url of runFileUrls.values()) URL.revokeObjectURL(url);
+    runFileUrls.clear();
+    submittedRun.value = {
+        revision: documentRevision.value,
+        source: script,
+        outputs: currentForm?.outputs.map((output): DglRunOutput => {
+            if (output.binding !== "file") return output;
+            const submitted = (name: string) => {
+                const input = currentForm.inputs.find((field) => field.name === name);
+                const value = input && formValues.value.get(dglInputKey(input));
+                return { input, value: value ?? (input && "defaultValue" in input ? input.defaultValue : undefined) };
+            };
+            const path = submitted(output.name).value;
+            const result: DglRunOutput = typeof path === "string" ? { ...output, path } : { ...output };
+            if (output.compare) {
+                const { input, value } = submitted(output.compare);
+                const label = input?.label ?? output.compare;
+                if (value instanceof File) {
+                    if (value.type.startsWith("image/") && !runFileUrls.has(value)) runFileUrls.set(value, URL.createObjectURL(value));
+                    result.before = { file: value, label };
+                } else {
+                    const beforePath = typeof value === "string" ? value : readDglStringVariable(script, output.compare);
+                    if (beforePath) result.before = { path: beforePath, label };
+                }
+            }
+            return result;
+        }),
+    };
     runAbort = abort;
     running.value = true;
     job.value = null;
     runError.value = "";
     try {
-        let status = await submitDglJob(source.value, abort.signal);
+        const request = currentForm ? await prepareDglFormRun(script, currentForm, formValues.value) : { source: script };
+        let status = await submitDglJob(request.source, abort.signal, request.inputs);
         while (!abort.signal.aborted) {
             job.value = status;
             if (status.status !== "queued" && status.status !== "generating") break;
@@ -208,6 +395,40 @@ async function runScript(): Promise<void> {
     }
 }
 
+watch(formValues, (values) => {
+    const next = new Map<string, string>();
+    for (const [key, value] of values) {
+        if (!(value instanceof File) || !value.type.startsWith("image/")) continue;
+        const current = previewFiles.get(key);
+        next.set(key, current?.file === value ? current.url : URL.createObjectURL(value));
+    }
+    for (const [key, { url }] of previewFiles) {
+        if (next.get(key) !== url) URL.revokeObjectURL(url);
+    }
+    previewFiles.clear();
+    for (const [key, url] of next) previewFiles.set(key, { file: values.get(key) as File, url });
+    uploadPreviews.value = next;
+}, { deep: true });
+
+watch(form, (current) => {
+    const inputs = new Map(current?.inputs.map((input) => [dglInputKey(input), input]));
+    for (const [key, value] of formValues.value) {
+        const input = inputs.get(key);
+        if (!input || isDglFormValueStale(input, value)) formValues.value.delete(key);
+    }
+});
+
+watch([opened, source, cleanSource, view, formValues], () => {
+    session.value = {
+        document: opened.value,
+        source: source.value,
+        cleanSource: modified.value ? cleanSource.value : undefined,
+        view: view.value,
+        formValues: Array.from(formValues.value).filter((entry): entry is [string, string | boolean] =>
+            typeof entry[1] === "string" || typeof entry[1] === "boolean"),
+    };
+}, { deep: true, flush: "post" });
+
 watch(() => props.serverAuthRevision, (revision) => {
     mediaAllowed.value = false;
     mediaOutput.value = undefined;
@@ -215,74 +436,254 @@ watch(() => props.serverAuthRevision, (revision) => {
     void getCapabilities("").then((response) => {
         if (props.serverAuthRevision !== revision) return;
         mediaAllowed.value = response.media_view === true;
+        samplerNames.value = (response.samplers ?? []).filter((name) => name !== "default");
+        schedulerNames.value = (response.schedulers ?? []).filter((name) => name !== "default");
         mediaOutput.value = response.media_output;
     }, () => {});
 }, { immediate: true });
-onBeforeUnmount(() => runAbort?.abort());
+onBeforeUnmount(() => {
+    runAbort?.abort();
+    for (const { url } of previewFiles.values()) URL.revokeObjectURL(url);
+    for (const url of runFileUrls.values()) URL.revokeObjectURL(url);
+});
+
+function choiceOptions(input: DglFormInput): string[] {
+    if (input.type !== "select" && input.type !== "sampler" && input.type !== "scheduler") return [];
+    const options = input.type === "select" ? input.options ?? [] : input.type === "sampler" ? samplerNames.value : schedulerNames.value;
+    const current = String(fieldValue(input));
+    return options.includes(current) ? options : [current, ...options];
+}
+
+function isMediaInput(input: DglFormInput): input is DglMediaInput {
+    return input.binding === "variable" && (input.type === "image" || input.type === "video" || input.type === "audio");
+}
+
+function mediaOptions(input: DglMediaInput): { value: string; label: string }[] {
+    const options = (mediaFiles.value ?? [])
+        .filter((file) => file.kind === input.type)
+        .map((file) => ({ value: `${file.root}/${file.path}`, label: `${file.root}/${file.path}` }));
+    const current = String(fieldValue(input));
+    if (current && !options.some((option) => option.value === current)) options.unshift({ value: current, label: current });
+    return options;
+}
+
+function mediaPreview(input: DglMediaInput) {
+    if (!mediaAllowed.value) return;
+    const file = parseDglMediaPath(String(fieldValue(input)), mediaOutput.value);
+    if (!file || (file.kind === "avi" ? "video" : file.kind) !== input.type) return;
+    return { url: mediaViewUrl(file.root, file.path, file.root === "output" ? outputRevision.value : 0), kind: file.kind, label: input.label, path: file.label };
+}
+
+function modelOptions(input: DglFormInput): { value: string; label: string }[] {
+    const category = input.type === "model" ? input.category : undefined;
+    const options = (modelFiles.value ?? [])
+        .filter((file) => file.path && (!category || file.category === category))
+        .map((file) => ({ value: file.path!, label: file.name || file.id }));
+    const current = String(fieldValue(input as Exclude<DglFormInput, { type: "file" }>));
+    if (current && !options.some((option) => option.value === current)) options.unshift({ value: current, label: current });
+    return options;
+}
+
+watch([hasMediaInputs, mediaAllowed, () => props.serverAuthRevision], ([needed, allowed]) => {
+    if (!needed || !allowed) return;
+    mediaFilesError.value = "";
+    void getMediaFiles("").then((response) => { mediaFiles.value = response.files; },
+        (error) => { mediaFilesError.value = describeError(error); });
+}, { immediate: true });
+
+watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
+    if (!inputs.length) return;
+    modelFilesError.value = "";
+    void getModelFiles("").then((response) => { modelFiles.value = response.files; },
+        (error) => { modelFilesError.value = describeError(error); });
+}, { immediate: true });
 </script>
 
 <template>
     <main class="dgl-workspace" aria-label="DGL workspace">
         <aside class="panel dgl-files" aria-label="Scripts and templates">
-            <div class="dgl-heading">
-                <h1>DGL scripts</h1>
+            <div class="dgl-files__head">
+                <div class="dgl-heading">
+                    <h1>DGL scripts</h1>
+                    <div class="dgl-heading__actions">
+                        <button class="btn-ghost dgl-icon-btn" type="button" :disabled="busy" title="Reload the script list" aria-label="Reload the script list" @click="refreshFiles()">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" /><path d="M21 3v5h-5" />
+                            </svg>
+                        </button>
+                        <button class="btn-secondary dgl-btn-sm" type="button" :disabled="busy" @click="newScript">New</button>
+                    </div>
+                </div>
+                <code class="dgl-directory" :title="directory">{{ directory }}</code>
+                <input v-if="files.length || templates.length" v-model="fileSearch" class="dgl-file-search" type="search"
+                    placeholder="Search scripts and templates" aria-label="Search scripts and templates" @keydown.esc="fileSearch = ''" />
             </div>
-            <div class="dgl-directory">
-                <code :title="directory">{{ directory }}</code>
-                <button class="btn-ghost" type="button" :disabled="busy" @click="refreshFiles()">Refresh</button>
+            <div class="dgl-files__lists">
+                <section class="dgl-file-group">
+                    <button class="dgl-file-group__toggle" type="button" :aria-expanded="scriptsExpanded" @click="sectionOpen.scripts = !sectionOpen.scripts">
+                        <ChevronIcon class="dgl-file-group__chevron" />
+                        <h2>My scripts</h2>
+                        <span class="dgl-file-group__count">{{ searchTerm ? visibleFiles.length + ' / ' : '' }}{{ files.length }}</span>
+                    </button>
+                    <template v-if="scriptsExpanded">
+                        <ul v-if="visibleFiles.length">
+                            <li v-for="file in visibleFiles" :key="file">
+                                <button class="dgl-file" type="button" :title="file" :aria-current="openedName === file ? 'true' : undefined" :disabled="busy" @click="openScript(file)">
+                                    <span v-if="fileLabel(file).folder" class="dgl-file__folder">{{ fileLabel(file).folder }}</span>
+                                    <span class="dgl-file__name">{{ fileLabel(file).name }}</span>
+                                </button>
+                            </li>
+                        </ul>
+                        <p v-else-if="!busy && !fileError" class="dgl-files__empty">{{ files.length ? 'No matching scripts.' : 'No saved scripts.' }}</p>
+                    </template>
+                </section>
+                <section v-if="templates.length || templateError" class="dgl-file-group">
+                    <button class="dgl-file-group__toggle" type="button" :aria-expanded="templatesExpanded" @click="sectionOpen.templates = !sectionOpen.templates">
+                        <ChevronIcon class="dgl-file-group__chevron" />
+                        <h2>Templates</h2>
+                        <span class="dgl-file-group__count">{{ searchTerm ? visibleTemplates.length + ' / ' : '' }}{{ templates.length }}</span>
+                    </button>
+                    <template v-if="templatesExpanded">
+                        <p v-if="templateError" class="status-message status-message--error" role="alert">{{ templateError }}</p>
+                        <ul v-else-if="visibleTemplates.length">
+                            <li v-for="id in visibleTemplates" :key="id">
+                                <button class="dgl-file" type="button" :title="id" :aria-current="openedTemplate === id ? 'true' : undefined" :disabled="busy" @click="openTemplate(id)">
+                                    <span v-if="fileLabel(id).folder" class="dgl-file__folder">{{ fileLabel(id).folder }}</span>
+                                    <span class="dgl-file__name">{{ fileLabel(id).name }}</span>
+                                </button>
+                            </li>
+                        </ul>
+                        <p v-else class="dgl-files__empty">No matching templates.</p>
+                    </template>
+                </section>
             </div>
-            <div v-if="files.length || templates.length" class="field dgl-file-search">
-                <input v-model="fileSearch" type="search" placeholder="Search scripts and templates" aria-label="Search scripts and templates" />
-            </div>
-            <div class="dgl-heading dgl-personal-heading">
-                <h2>My scripts</h2>
-                <button class="btn-secondary" type="button" :disabled="busy" @click="newScript">New</button>
-            </div>
-            <ul v-if="visibleFiles.length">
-                <li v-for="file in visibleFiles" :key="file">
-                    <button class="dgl-file" type="button" :aria-current="openedName === file ? 'true' : undefined" :disabled="busy" @click="openScript(file)">{{ file }}</button>
-                </li>
-            </ul>
-            <p v-else-if="!busy && !fileError">{{ files.length ? 'No matching scripts.' : 'No saved scripts.' }}</p>
-            <template v-if="templates.length || templateError">
-                <h2>Templates</h2>
-                <p v-if="templateError" class="status-message status-message--error" role="alert">{{ templateError }}</p>
-                <ul v-else-if="visibleTemplates.length">
-                    <li v-for="id in visibleTemplates" :key="id">
-                        <button class="dgl-file" type="button" :aria-current="openedTemplate === id ? 'true' : undefined" :disabled="busy" @click="openTemplate(id)">{{ id }}</button>
-                    </li>
-                </ul>
-                <p v-else>No matching templates.</p>
-            </template>
         </aside>
 
-        <section class="panel dgl-editor" aria-label="Script editor" @keydown="editKeydown">
+        <section class="panel dgl-editor" aria-label="DGL script" @keydown="editKeydown">
             <div class="dgl-toolbar">
                 <div class="dgl-document">
                     <h2 :title="opened.id">{{ opened.id }}</h2>
-                    <span v-if="openedTemplate" class="dgl-unsaved">Template</span>
+                    <span v-if="openedTemplate" class="dgl-badge">Template</span>
                     <span v-if="modified || opened.kind === 'draft'" class="dgl-dirty" role="img" aria-label="Unsaved changes" title="Unsaved changes"></span>
+                    <div v-if="form" class="segmented dgl-view-switch" role="group" aria-label="Script view">
+                        <button type="button" :aria-pressed="showForm" @click="view = 'form'">Form</button>
+                        <button type="button" :aria-pressed="!showForm" @click="view = 'script'">Script</button>
+                    </div>
                 </div>
                 <div class="dgl-toolbar__actions">
-                    <label v-if="mediaAllowed" class="dgl-media-toggle"><input v-model="mediaEnabled" type="checkbox" /> Media view</label>
-                    <button v-if="openedName" class="btn-ghost" type="button" :disabled="busy" aria-haspopup="dialog" @click="showSaveAs">Save as…</button>
-                    <button class="btn-secondary" type="button" :disabled="busy" @click="saveCurrentScript">Save</button>
-                    <button class="btn" type="button" :disabled="running || !source.trim()" @click="runScript">{{ running ? 'Running…' : 'Run' }}</button>
+                    <label v-if="mediaAllowed && !showForm" class="dgl-media-toggle"><input v-model="mediaEnabled" type="checkbox" /> Media view</label>
+                    <button v-if="openedName" class="btn-ghost dgl-btn-sm" type="button" :disabled="busy" aria-haspopup="dialog" @click="showSaveAs">Save as…</button>
+                    <button class="btn-secondary dgl-btn-sm" type="button" :disabled="busy" title="Save the script source (Ctrl / ⌘ + S)" @click="saveCurrentScript">Save</button>
+                    <button class="btn dgl-btn-sm dgl-run" type="button" :disabled="showForm ? !canRunForm : !canRun" title="Ctrl / ⌘ + Enter" @click="runScript">{{ running ? 'Running…' : 'Run' }}</button>
                 </div>
             </div>
             <p v-if="fileError && !namingFile" class="status-message status-message--error" role="alert">{{ fileError }}</p>
-            <p v-if="runError || job?.error" class="status-message status-message--error" role="alert">{{ runError || job?.error?.message }}</p>
-            <DglEditor ref="editor" v-model="source" :document-revision="documentRevision" :read-only="busy"
-                :media-view="canViewMedia" :media-output="mediaOutput" :output-revision="outputRevision"
-                @save="saveCurrentScript" @save-as="showSaveAs" @run="runScript"
-                @expand-image="(src, alt) => emit('expand-image', src, alt)" />
-            <GenerationProgress v-if="active && job" class="dgl-progress" :job="job" show-finished-progress>
+            <p v-if="formState.error" class="status-message status-message--error" role="alert">{{ formState.error }}</p>
+            <p v-if="!showForm && (runError || job?.error)" class="status-message status-message--error" role="alert">{{ runError || job?.error?.message }}</p>
+            <div v-show="!showForm" class="dgl-editor__source">
+                <DglEditor ref="editor" v-model="source" :document-revision="documentRevision" :read-only="busy"
+                    :media-view="canViewMedia && !showForm" :media-output="mediaOutput" :output-revision="outputRevision" :saved-paths="savedPaths"
+                    @save="saveCurrentScript" @save-as="showSaveAs" @run="runScript"
+                    @expand-image="(src, alt) => emit('expand-image', src, alt)" />
+            </div>
+            <GenerationProgress v-if="active && job && !showForm" class="dgl-progress" :job="job" show-finished-progress>
                 <template #actions>
                     <div v-if="runResult" class="stage-actions">
                         <button class="btn-ghost" type="button" aria-haspopup="dialog" @click="showRunResult">View result</button>
                     </div>
                 </template>
             </GenerationProgress>
+
+            <div v-if="form" v-show="showForm" :key="documentRevision" class="dgl-form-layout">
+                <fieldset class="dgl-form" aria-label="Inputs" :disabled="running || busy">
+                    <p v-if="!form.inputs.length" class="dgl-form__empty">This script has no inputs. Choose Run to execute it.</p>
+                    <div v-if="modelInputs.length" class="dgl-params dgl-params--models">
+                        <h3 class="panel-title">Models</h3>
+                        <p v-if="modelFilesError" class="status-message status-message--error">{{ modelFilesError }}</p>
+                        <div class="dgl-models">
+                            <div v-for="input in modelInputs" :key="dglInputKey(input)" class="field">
+                                <label :for="'dgl-input-' + input.name">{{ input.label }}</label>
+                                <SearchableSelect :id="'dgl-input-' + input.name" :model-value="String(fieldValue(input))"
+                                    :options="modelOptions(input)" :placeholder="modelFiles ? 'Search model files' : 'Loading model files…'"
+                                    :aria-label="input.label" @update:model-value="setField(input, $event)" />
+                            </div>
+                        </div>
+                    </div>
+                    <div v-for="input in textInputs" :key="dglInputKey(input)" class="field">
+                        <label :for="'dgl-input-' + input.name">{{ input.label }}</label>
+                        <UploadCard v-if="input.type === 'file'" :input-id="'dgl-input-' + input.name" :label="input.label"
+                            :accept="input.accept" :selected="!!uploadedFile(input)" :disabled="running || busy"
+                            @select="selectFormFile(input, $event)" @clear="formValues.delete(dglInputKey(input))">
+                            <template v-if="uploadedFile(input)">
+                                <img v-if="uploadPreviews.get(dglInputKey(input))" class="dgl-upload__preview" :src="uploadPreviews.get(dglInputKey(input))" :alt="input.label" />
+                                <div class="media-input__name">{{ uploadedFile(input)?.name }}</div>
+                            </template>
+                            <template v-else>
+                                <div>Drop a file here or select one.</div>
+                                <div v-if="input.accept" class="hint">{{ input.accept }}</div>
+                            </template>
+                        </UploadCard>
+                        <AutosizeTextarea v-else-if="input.type === 'textarea'" :id="'dgl-input-' + input.name" class="dgl-textarea" resizable
+                            :model-value="String(fieldValue(input))" :min-height="input === firstTextarea ? 112 : 64" :max-height="360"
+                            :visible="active && showForm" @update:model-value="setField(input, $event)" />
+                        <template v-else-if="isMediaInput(input) && mediaFiles">
+                            <SearchableSelect :id="'dgl-input-' + input.name" :model-value="String(fieldValue(input))"
+                                :options="mediaOptions(input)" :placeholder="'Search ' + input.type + ' files'"
+                                :aria-label="input.label" @update:model-value="setField(input, $event)" />
+                            <div v-if="mediaPreview(input)" class="dgl-media-input">
+                                <DglMediaFile v-bind="mediaPreview(input)!" @expand-image="(src, alt) => emit('expand-image', src, alt)" />
+                            </div>
+                        </template>
+                        <input v-else :id="'dgl-input-' + input.name" type="text"
+                            :value="String(fieldValue(input))" @input="setField(input, ($event.target as HTMLInputElement).value)" />
+                    </div>
+                    <div v-if="paramInputs.length" class="dgl-params">
+                        <h3 class="panel-title">Parameters</h3>
+                        <div class="dgl-params__grid">
+                            <template v-for="input in paramInputs" :key="dglInputKey(input)">
+                                <label v-if="input.type === 'checkbox'" class="dgl-check">
+                                    <input :id="'dgl-input-' + input.name" type="checkbox" :checked="fieldValue(input) === true"
+                                        @change="setField(input, ($event.target as HTMLInputElement).checked)" />
+                                    <span>{{ input.label }}</span>
+                                </label>
+                                <div v-else-if="input.type === 'select' || input.type === 'sampler' || input.type === 'scheduler'" class="field dgl-param">
+                                    <label :for="'dgl-input-' + input.name">{{ input.label }}</label>
+                                    <select :id="'dgl-input-' + input.name" :value="String(fieldValue(input))"
+                                        @change="setField(input, ($event.target as HTMLSelectElement).value)">
+                                        <option v-for="option in choiceOptions(input)" :key="option" :value="option">{{ option }}</option>
+                                    </select>
+                                </div>
+                                <div v-else-if="input.type === 'integer' || input.type === 'number'" class="field dgl-param">
+                                    <div class="dgl-param__label">
+                                        <label :for="'dgl-input-' + input.name">{{ input.label }}</label>
+                                        <span v-if="numberHint(input)" class="dgl-param__hint">{{ numberHint(input) }}</span>
+                                    </div>
+                                    <DglNumberField :id="'dgl-input-' + input.name" :input="input" :model-value="String(fieldValue(input))"
+                                        :error="fieldErrors.get(dglInputKey(input))" :random="input.type === 'integer' && /seed/i.test(input.name)"
+                                        @update:model-value="setField(input, $event)" />
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+                </fieldset>
+
+                <aside class="dgl-output" aria-label="Outputs">
+                    <div class="dgl-output__header">
+                        <h3 class="panel-title">Output</h3>
+                        <button v-if="formResult && runResult" class="btn-ghost dgl-btn-sm" type="button" aria-haspopup="dialog" @click="showRunResult">Details</button>
+                    </div>
+                    <GenerationProgress v-if="active && job && currentRun" :job="job" show-finished-progress />
+                    <p v-if="currentRun && (runError || job?.error)" class="status-message status-message--error" role="alert">{{ runError || job?.error?.message }}</p>
+                    <div v-if="formResult" class="dgl-output__results">
+                        <DglResult :result="formResult" :fields="resultFields?.length ? resultFields : undefined" :files="outputFiles"
+                            @expand-image="(src, alt) => emit('expand-image', src, alt)" />
+                    </div>
+                    <div v-else class="dgl-output__empty">
+                        <span>{{ outputPlaceholder + ' will appear here.' }}</span>
+                        <small>Choose Run or press Ctrl / ⌘ + Enter.</small>
+                    </div>
+                </aside>
+            </div>
         </section>
 
         <dialog ref="saveNameDialog" class="generation-details dgl-save-dialog" aria-labelledby="dgl-save-title"
@@ -312,20 +713,7 @@ onBeforeUnmount(() => runAbort?.abort());
             </div>
             <div v-if="resultDialogOpen" class="generation-details__body">
                 <span class="dgl-unsaved">{{ runResult.type }}</span>
-                <article v-for="media in runResult.media" :key="media.name" class="dgl-result">
-                    <h3>{{ media.name }}</h3>
-                    <p v-if="media.error" class="status-message status-message--error">{{ media.error.message }}</p>
-                    <template v-else-if="media.b64_json">
-                        <img v-if="media.mime_type === 'image/png'" :src="`data:${media.mime_type};base64,${media.b64_json}`" :alt="media.name" />
-                        <video v-else-if="media.mime_type === 'video/webm'" :src="`data:${media.mime_type};base64,${media.b64_json}`" controls preload="metadata" />
-                        <a :href="`data:${media.mime_type};base64,${media.b64_json}`" :download="media.name + (media.mime_type === 'image/png' ? '.png' : media.mime_type === 'video/webm' ? '.webm' : '.avi')">Download {{ media.name }}</a>
-                    </template>
-                </article>
-                <article v-for="output in runResult.outputs" :key="output.name" class="dgl-result">
-                    <h3>{{ output.name }}</h3>
-                    <div class="dgl-result__shape"><code>{{ dtypeNames[output.dtype] ?? output.dtype }} [{{ output.shape.join(', ') }}]</code><span>{{ output.bytes.toLocaleString() }} B</span></div>
-                    <pre v-if="output.value !== undefined">{{ output.value }}</pre>
-                </article>
+                <DglResult :result="runResult" @expand-image="(src, alt) => emit('expand-image', src, alt)" />
             </div>
         </dialog>
     </main>
@@ -334,62 +722,210 @@ onBeforeUnmount(() => runAbort?.abort());
 <style scoped>
 .dgl-workspace {
     display: grid;
-    grid-template-columns: minmax(172px, 0.8fr) minmax(0, 4.35fr);
+    grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
     align-items: start;
-    gap: 14px;
+    gap: 16px;
     margin: 22px 0 0;
 }
-.dgl-workspace > .panel { min-width: 0; padding: 14px; }
-.dgl-heading, .dgl-toolbar, .dgl-directory, .dgl-toolbar__actions, .dgl-result__shape {
+.dgl-workspace > .panel { min-width: 0; }
+.dgl-workspace p { font-size: 13px; }
+.dgl-btn-sm { padding: 6px 12px; font-size: 13px; line-height: 18px; }
+
+.dgl-files {
+    position: sticky;
+    top: 16px;
+    display: flex;
+    flex-direction: column;
+    height: calc(100dvh - 110px);
+    min-height: 320px;
+    overflow: hidden;
+}
+.dgl-files__head { flex: none; padding: 16px 12px 10px; border-bottom: 1px solid var(--border); }
+.dgl-files__lists { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 6px 12px; }
+.dgl-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dgl-heading h1 { margin: 0; font-size: 15px; white-space: nowrap; }
+.dgl-icon-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; }
+.dgl-heading__actions { display: flex; gap: 6px; }
+.dgl-directory { display: block; margin: 4px 0 10px; overflow: hidden; font-size: 11px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.dgl-file-search {
+    width: 100%;
+    padding: 7px 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--input-bg);
+    color: var(--text);
+    font-size: 13px;
+    outline: none;
+}
+.dgl-file-search:focus { border-color: var(--focus-border); box-shadow: 0 0 0 3px var(--focus-ring); }
+.dgl-file-group + .dgl-file-group { margin-top: 6px; }
+.dgl-file-group__toggle {
+    position: sticky;
+    top: -6px;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 8px 8px 6px;
+    border: 0;
+    background: var(--panel);
+    color: var(--muted);
+    text-align: left;
+}
+.dgl-file-group__toggle h2 { flex: 1; margin: 0; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.dgl-file-group__toggle:hover { color: var(--text); }
+.dgl-file-group__chevron { flex: none; transform: rotate(-90deg); transition: transform 120ms ease; }
+.dgl-file-group__toggle[aria-expanded="true"] .dgl-file-group__chevron { transform: none; }
+.dgl-file-group__count { font-size: 11px; font-variant-numeric: tabular-nums; }
+.dgl-files ul { padding: 0; margin: 0; list-style: none; }
+.dgl-file {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    font-size: 13px;
+    line-height: 18px;
+    text-align: left;
+    white-space: nowrap;
+}
+.dgl-file__folder { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.dgl-file__name { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }
+.dgl-file:hover { background: var(--panel-subtle); }
+.dgl-file[aria-current] { background: var(--select-option-selected-bg); font-weight: 600; }
+.dgl-files__empty { margin: 4px 8px; color: var(--muted); }
+
+.dgl-editor { padding: 0 20px 20px; }
+.dgl-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin-inline: -20px;
+    padding: 12px 16px 12px 20px;
+    border-bottom: 1px solid var(--border);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    background: var(--panel);
+}
+.dgl-document { display: flex; align-items: center; gap: 8px; flex: 1 1 150px; min-width: 0; }
+.dgl-document h2 { margin: 0; overflow: hidden; font: 600 14px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.dgl-badge { padding: 2px 8px; border-radius: 999px; background: var(--chip-bg); color: var(--muted); font-size: 11px; font-weight: 600; }
+.dgl-dirty { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--warning); }
+.dgl-toolbar__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.dgl-view-switch { flex: none; margin-left: 8px; }
+.dgl-view-switch button { padding: 3px 14px; }
+.dgl-run { min-width: 76px; }
+.dgl-media-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.dgl-editor__source, .dgl-editor > .status-message { margin-top: 16px; }
+.dgl-progress { margin-top: 8px; }
+
+.dgl-form-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 0.85fr);
+    align-items: start;
+    gap: 24px;
+    margin-top: 20px;
+}
+.dgl-form { display: grid; gap: 18px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.dgl-form__empty { margin: 0; color: var(--muted); }
+.dgl-form :deep(.upload-card__drop) { min-height: 120px; }
+.dgl-form :deep(.upload-card__actions) { padding: 8px 10px; }
+.dgl-form :deep(.upload-card__actions button) { padding: 5px 12px; font-size: 13px; }
+.dgl-media-input { margin-top: 10px; }
+.dgl-media-input :deep(:is(.dgl-media-file__image, .dgl-media-file__image > img, .dgl-media-file__video)) { margin-inline: 0; }
+.dgl-media-input :deep(.dgl-media-file__note) { text-align: start; }
+.dgl-media-input :deep(:is(.dgl-media-file__image > img, .dgl-media-file__video)) { max-height: 220px; }
+.dgl-media-input :deep(.dgl-playback-picture :is(img, video)) { max-height: 220px; }
+.dgl-upload__preview { display: block; max-width: 100%; max-height: 220px; margin: 0 auto; border-radius: 6px; object-fit: contain; }
+.dgl-form .dgl-textarea { min-height: 64px; resize: vertical; line-height: 1.55; }
+.dgl-params { display: grid; gap: 12px; padding-top: 16px; border-top: 1px solid var(--border); }
+.dgl-params:first-child { padding-top: 0; border-top: 0; }
+.dgl-params--models:not(:last-child) { padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+.dgl-params--models + .dgl-params { padding-top: 0; border-top: 0; }
+.dgl-models { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px 12px; }
+.dgl-params .panel-title { font-size: 11px; }
+.dgl-params__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 12px; align-items: start; }
+.dgl-param { gap: 6px; min-width: 0; }
+.dgl-param__label { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
+.dgl-param__label label { white-space: nowrap; }
+.dgl-param__hint {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.dgl-param:is(:hover, :focus-within) .dgl-param__hint { opacity: 1; }
+.dgl-param :deep(.seed-input) { grid-template-columns: minmax(0, 1fr) auto; }
+.dgl-check {
     display: flex;
     align-items: center;
     gap: 8px;
+    margin-top: 23px;
+    min-height: 43px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
 }
-.dgl-heading, .dgl-directory, .dgl-result__shape { justify-content: space-between; }
-.dgl-heading h1 { margin: 0; font-size: 15px; }
-.dgl-files h2 { margin: 12px 0 4px; font-size: 13px; }
-.dgl-personal-heading { margin: 8px 0 4px; }
-.dgl-personal-heading h2 { margin: 0; }
-.dgl-directory { margin: 6px 0; font-size: 12px; color: var(--muted); }
-.dgl-directory code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dgl-file-search { margin: 8px 0; }
-.dgl-file-search input { min-width: 0; padding: 6px 8px; font-size: 12px; }
-.dgl-files ul { padding: 0; margin: 0; list-style: none; max-height: 38dvh; overflow: auto; }
-.dgl-file {
-    background: transparent;
-    border: 0;
-    border-radius: 6px;
-    text-align: left;
-    display: block;
-    padding: 7px 8px;
-    width: 100%;
-    overflow-wrap: anywhere;
-    font-size: 12px;
+.dgl-check input { margin: 0; accent-color: var(--primary); }
+
+.dgl-output {
+    position: sticky;
+    top: 76px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-height: calc(100dvh - 92px);
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--panel-subtle);
 }
-.dgl-file:hover, .dgl-file[aria-current] { background: var(--select-option-selected-bg); }
-.dgl-toolbar { flex-wrap: wrap; }
-.dgl-toolbar label, .dgl-unsaved { font-size: 12px; color: var(--muted); }
-.dgl-document { display: flex; align-items: center; gap: 8px; flex: 1 1 150px; min-width: 0; }
-.dgl-document h2 { margin: 0; overflow: hidden; font: 600 14px var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
-.dgl-dirty { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--muted); }
-.dgl-toolbar__actions { margin-left: auto; flex-wrap: wrap; }
-.dgl-media-toggle { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.dgl-workspace p { font-size: 13px; }
-.dgl-progress { margin-top: 8px; }
+.dgl-output__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+.dgl-output__header .panel-title { font-size: 11px; }
+.dgl-output .status-message { margin: 0; }
+.dgl-output__empty {
+    display: grid;
+    place-items: center;
+    min-height: 280px;
+    padding: 24px;
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--checker-bg);
+    background-size: var(--checker-size-md);
+    background-position: var(--checker-position-md);
+    color: var(--muted);
+    font-size: 13px;
+    text-align: center;
+}
+.dgl-output__empty { align-content: center; gap: 6px; }
+.dgl-output__empty :is(span, small) { justify-self: center; padding: 3px 10px; border-radius: 999px; background: var(--panel); }
+.dgl-output__empty small { font-size: 11px; }
+.dgl-output__results { flex: 0 1 auto; min-width: 0; min-height: 0; margin-inline: -16px; padding-inline: 16px; overflow: hidden auto; }
+.dgl-output__results :deep(.dgl-result:first-of-type) { margin-top: 0; padding-top: 0; border-top: 0; }
+
 .dgl-save-form { display: grid; gap: 14px; }
 .dgl-save-directory { margin: 0; overflow-wrap: anywhere; }
 .dgl-save-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.dgl-result { padding: 12px 0; border-top: 1px solid var(--border); }
-.dgl-result:first-of-type { margin-top: 12px; }
-.dgl-result h3 { font: 600 13px var(--font-mono); margin: 0 0 6px; overflow-wrap: anywhere; }
-.dgl-result__shape { font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-.dgl-result :is(img, video) { display: block; max-width: 100%; max-height: 360px; object-fit: contain; margin-top: 8px; border-radius: 6px; background: var(--panel-subtle); }
-.dgl-result pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--font-mono); margin: 8px 0 0; }
-@media (max-width: 1050px) {
-    .dgl-workspace { grid-template-columns: minmax(150px, 1fr) minmax(0, 4fr); }
+@media (max-width: 1180px) {
+    .dgl-form-layout { grid-template-columns: minmax(0, 1fr); }
+    .dgl-output { position: static; max-height: none; }
 }
-@media (max-width: 620px) {
+@media (max-width: 760px) {
     .dgl-workspace { grid-template-columns: minmax(0, 1fr); }
-    .dgl-files ul { max-height: 148px; }
+    .dgl-files { position: static; height: auto; min-height: 0; max-height: 320px; }
 }
 </style>

@@ -1,4 +1,4 @@
-import type { Capabilities, Job, Recipe, ModelFile, ModelStatus, CatalogError, DglJob, ProgressJob } from "./types";
+import type { Capabilities, Job, Recipe, MediaFile, ModelFile, ModelStatus, CatalogError, DglJob, DglJobInput, ProgressJob } from "./types";
 
 function withBase(baseUrl: string, path: string): string {
     const base = String(baseUrl || window.location.pathname).trim().replace(/\/+$/, "");
@@ -114,6 +114,9 @@ export function getRecipes(baseUrl: string): Promise<{ recipes: Recipe[]; errors
 export function getModelFiles(baseUrl: string): Promise<{ files: ModelFile[]; errors: CatalogError[] }> {
     return fetchJson(baseUrl, "/sdcpp/v1/model-files");
 }
+export function getMediaFiles(baseUrl: string): Promise<{ files: MediaFile[] }> {
+    return fetchJson(baseUrl, "/sdcpp/v1/media-files");
+}
 export function getModelStatus(baseUrl: string): Promise<ModelStatus> {
     return fetchJson(baseUrl, "/sdcpp/v1/models/status");
 }
@@ -147,11 +150,11 @@ export function saveDglScript(name: string, source: string, previousSource?: str
     });
 }
 
-export function submitDglJob(source: string, signal: AbortSignal): Promise<DglJob> {
+export function submitDglJob(source: string, signal: AbortSignal, inputs?: Record<string, DglJobInput>): Promise<DglJob> {
     return fetchJson("", dglPath + "/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source }),
+        body: JSON.stringify({ source, inputs }),
         signal,
     });
 }
