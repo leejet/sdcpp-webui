@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import ComposerPanel from "./ComposerPanel.vue";
+import AutosizeTextarea from "./AutosizeTextarea.vue";
 import ChevronIcon from "./ChevronIcon.vue";
 import ResolutionPicker from "./ResolutionPicker.vue";
 import { aspectLabel, dimensionError } from "../lib/resolution";
@@ -40,7 +41,6 @@ const emit = defineEmits<{
 }>();
 const activePanel = ref("");
 const panelAnchor = shallowRef<HTMLElement | null>(null);
-const textarea = ref<HTMLTextAreaElement | null>(null);
 const negativeTextarea = ref<HTMLTextAreaElement | null>(null);
 const negativeExpanded = createStoredRef<boolean>("sdcpp-webui-negative-prompt-expanded", false, (value: unknown) => value === true);
 const negativeSummary = computed(() => props.form.negative_prompt.replace(/\s+/g, " ").trim());
@@ -75,14 +75,6 @@ function submit(event?: KeyboardEvent): void {
     if (!props.disabled && !props.busy && !props.enhancement.enhancing && !sizeError.value) emit("generate");
 }
 
-async function resizePrompt(): Promise<void> {
-    await nextTick();
-    if (!textarea.value) return;
-    textarea.value.style.height = "auto";
-    textarea.value.style.height = `${Math.min(180, Math.max(76, textarea.value.scrollHeight))}px`;
-    if (props.enhancement.enhancing) textarea.value.scrollTop = textarea.value.scrollHeight;
-}
-
 async function resizeNegativePrompt(): Promise<void> {
     await nextTick();
     if (!showNegativePrompt.value || !negativeExpanded.value || !negativeTextarea.value) return;
@@ -103,11 +95,9 @@ function clearNegativePrompt(): void {
     negativeTextarea.value?.focus();
 }
 
-watch(() => props.form.prompt, resizePrompt, { immediate: true });
 watch([() => props.form.negative_prompt, negativeExpanded, showNegativePrompt], resizeNegativePrompt, { immediate: true });
 watch(() => props.mode, () => {
     if (activePanel.value !== "models") activePanel.value = "";
-    resizePrompt();
 });
 watch(() => props.hasLoras, (available) => { if (!available && activePanel.value === "lora") activePanel.value = ""; });
 defineExpose({
@@ -134,8 +124,8 @@ defineExpose({
 
         <slot name="inputs" />
         <label class="sr-only" for="generation-prompt">Prompt</label>
-        <textarea id="generation-prompt" ref="textarea" v-model="form.prompt" class="composer-prompt" rows="3"
-            :aria-busy="enhancement.enhancing"
+        <AutosizeTextarea id="generation-prompt" v-model="form.prompt" class="composer-prompt"
+            :aria-busy="enhancement.enhancing" :follow-end="enhancement.enhancing"
             :placeholder="mode === 'video' ? 'Describe a scene. Bring it to life…' : 'Describe the image you have in mind…'"
             @keydown.ctrl.enter.prevent="submit" @keydown.meta.enter.prevent="submit" />
 

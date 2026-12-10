@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { ASPECT_RATIOS, alignDimension, alignDimensions, aspectLabel, dimensionError, dimensionsForResolution, resolutionPresets } from "../lib/resolution";
 import type { Dimensions, InputResolution } from "../lib/resolution";
 import type { Capabilities, GenerationMode } from "../lib/types";
+import NumberField from "./NumberField.vue";
 
 const props = defineProps<{
     width: number;
@@ -84,12 +85,12 @@ function choosePreset(id: string): void {
     commit(preset.size, id);
 }
 
-function editDimension(axis: "width" | "height", event: Event): void {
-    const value = (event.target as HTMLInputElement).valueAsNumber;
-    const next = { ...size.value, [axis]: value };
-    if (locked.value && Number.isFinite(value) && value > 0) {
-        if (axis === "width") next.height = alignDimension(value / ratio.value, props.sizeMultiple);
-        else next.width = alignDimension(value * ratio.value, props.sizeMultiple);
+function editDimension(axis: "width" | "height", value: number | string): void {
+    const dimension = value === "" ? NaN : Number(value);
+    const next = { ...size.value, [axis]: dimension };
+    if (locked.value && Number.isFinite(dimension) && dimension > 0) {
+        if (axis === "width") next.height = alignDimension(dimension / ratio.value, props.sizeMultiple);
+        else next.width = alignDimension(dimension * ratio.value, props.sizeMultiple);
     } else if (!locked.value && next.width > 0 && next.height > 0) {
         ratio.value = next.width / next.height;
     }
@@ -151,8 +152,18 @@ function correctSize(): void {
         <p class="hint">{{ mode === 'image' ? 'Image tiers use a pixel budget; dimensions follow the aspect ratio.' : 'Video tiers set the short edge in pixels, including portrait video.' }}</p>
         <div class="resolution-heading"><h3>Exact dimensions <span v-if="selectedTier === 'custom'">· Custom</span></h3><button class="btn-ghost" type="button" :aria-pressed="locked" @click="locked = !locked">{{ locked ? 'Ratio locked' : 'Ratio unlocked' }}</button></div>
         <div class="fields">
-            <div class="field"><label for="output-width">Width (px)</label><input id="output-width" :value="width" type="number" :min="alignDimension(limits?.min_width ?? 64, sizeMultiple)" :max="limits?.max_width ?? 4096" :step="sizeMultiple" @input="editDimension('width', $event)" /></div>
-            <div class="field"><label for="output-height">Height (px)</label><input id="output-height" :value="height" type="number" :min="alignDimension(limits?.min_height ?? 64, sizeMultiple)" :max="limits?.max_height ?? 4096" :step="sizeMultiple" @input="editDimension('height', $event)" /></div>
+            <div class="field">
+                <label for="output-width">Width (px)</label>
+                <NumberField id="output-width" :model-value="width" label="Width"
+                    :min="alignDimension(limits?.min_width ?? 64, sizeMultiple)" :max="limits?.max_width ?? 4096"
+                    :step="sizeMultiple" @update:model-value="editDimension('width', $event)" />
+            </div>
+            <div class="field">
+                <label for="output-height">Height (px)</label>
+                <NumberField id="output-height" :model-value="height" label="Height"
+                    :min="alignDimension(limits?.min_height ?? 64, sizeMultiple)" :max="limits?.max_height ?? 4096"
+                    :step="sizeMultiple" @update:model-value="editDimension('height', $event)" />
+            </div>
         </div>
         <button class="btn-secondary stack-top" type="button" @click="swap">Swap width & height</button>
         <p v-if="error" class="status-message status-message--error" role="alert">{{ error }}</p>

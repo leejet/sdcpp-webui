@@ -10,6 +10,7 @@ import type { Dimensions, InputResolution } from "./lib/resolution";
 import { useVideoLength } from "./lib/video-length";
 import CollapsibleSection from "./components/CollapsibleSection.vue";
 import ModelSelector from "./components/ModelSelector.vue";
+import NumberField from "./components/NumberField.vue";
 import SearchableSelect from "./components/SearchableSelect.vue";
 import MediaDropzone from "./components/MediaDropzone.vue";
 import StatusChip from "./components/StatusChip.vue";
@@ -1158,7 +1159,7 @@ onBeforeUnmount(() => {
                     <div class="field">
                         <label for="image-seed">Seed</label>
                         <div class="seed-input">
-                            <input id="image-seed" v-model.number="form.seed" type="number" />
+                            <NumberField id="image-seed" v-model="form.seed" label="Seed" />
                             <button class="btn-secondary" type="button" title="Generate a random seed" @click="randomizeSeed">Random</button>
                         </div>
                     </div>
@@ -1187,7 +1188,7 @@ onBeforeUnmount(() => {
                         <div class="field">
                             <label for="video-seed">Seed</label>
                             <div class="seed-input">
-                                <input id="video-seed" v-model.number="form.seed" type="number" />
+                                <NumberField id="video-seed" v-model="form.seed" label="Seed" />
                                 <button class="btn-secondary" type="button" title="Generate a random seed" @click="randomizeSeed">Random</button>
                             </div>
                         </div>
@@ -1216,8 +1217,9 @@ onBeforeUnmount(() => {
                         </div>
                         <div class="field">
                             <label for="sample-steps">Steps</label>
-                            <input v-if="fixedSigmaSteps" id="sample-steps" :value="fixedSigmaSteps" type="number" disabled aria-describedby="preset-sigma-hint" />
-                            <input v-else id="sample-steps" v-model.number="form.sample_params.sample_steps" type="number" />
+                            <NumberField v-if="fixedSigmaSteps" id="sample-steps" :model-value="fixedSigmaSteps" label="Steps"
+                                disabled aria-describedby="preset-sigma-hint" />
+                            <NumberField v-else id="sample-steps" v-model="form.sample_params.sample_steps" label="Steps" />
                         </div>
                     </div>
                     <p v-if="fixedSigmaSteps" id="preset-sigma-hint" class="hint">Select another scheduler to change the step count.</p>
@@ -1232,7 +1234,10 @@ onBeforeUnmount(() => {
                     </div>
                 <CollapsibleSection class="stack-top" eyebrow="Guidance" :summary="guidanceSummary" :open="sectionState.guidance" variant="module" @toggle="toggleSection('guidance')">
                     <div class="fields">
-                        <div class="field"><label>CFG Scale</label><input v-model.number="form.sample_params.guidance.txt_cfg" type="number" step="0.1" /></div>
+                        <div class="field">
+                            <label for="sample-cfg-scale">CFG Scale</label>
+                            <NumberField id="sample-cfg-scale" v-model="form.sample_params.guidance.txt_cfg" label="CFG Scale" :step="0.1" />
+                        </div>
                         <div v-if="hasFeature('distilled_guidance')" class="field"><label>Distilled Guidance</label><input v-model.number="form.sample_params.guidance.distilled_guidance" type="number" step="0.1" /></div>
                     </div>
                     <div v-if="hasGuidanceExtras" class="sample-panel__extras">
@@ -1271,14 +1276,20 @@ onBeforeUnmount(() => {
                                     <option v-for="sampler in samplers" :key="`high-noise-${sampler}`" :value="sampler">{{ sampler }}</option>
                                 </select>
                             </div>
-                            <div class="field"><label>Steps</label><input v-model.number="form.high_noise_sample_params.sample_steps" type="number" /></div>
+                            <div class="field">
+                                <label for="high-noise-steps">Steps</label>
+                                <NumberField id="high-noise-steps" v-model="form.high_noise_sample_params.sample_steps" label="Steps" />
+                            </div>
                             <div v-if="sampleHasEta(form.high_noise_sample_params)" class="field"><label>Eta</label><input v-model="form.high_noise_sample_params.eta" type="number" step="0.01" placeholder="blank = auto" /></div>
                             <div v-if="hasFeature('shifted_timestep')" class="field"><label>Shifted Timestep</label><input v-model.number="form.high_noise_sample_params.shifted_timestep" type="number" /></div>
                         </div>
                     </CollapsibleSection>
                     <CollapsibleSection class="stack-top" eyebrow="Guidance" :summary="buildGuidanceSummary(form.high_noise_sample_params)" :open="sectionState.highNoiseGuidance" variant="plain" @toggle="toggleSection('highNoiseGuidance')">
                         <div class="fields">
-                            <div class="field"><label>CFG Scale</label><input v-model.number="form.high_noise_sample_params.guidance.txt_cfg" type="number" step="0.1" /></div>
+                            <div class="field">
+                                <label for="high-noise-cfg-scale">CFG Scale</label>
+                                <NumberField id="high-noise-cfg-scale" v-model="form.high_noise_sample_params.guidance.txt_cfg" label="CFG Scale" :step="0.1" />
+                            </div>
                             <div v-if="hasFeature('distilled_guidance')" class="field"><label>Distilled Guidance</label><input v-model.number="form.high_noise_sample_params.guidance.distilled_guidance" type="number" step="0.1" /></div>
                             <div v-if="hasFeature('img_cfg')" class="field"><label>Image CFG</label><input v-model="form.high_noise_sample_params.guidance.img_cfg" type="number" step="0.1" placeholder="blank = follow text cfg" /></div>
                             <div v-if="hasFeature('slg')" class="field"><label>SLG Layers</label><input v-model="form.high_noise_sample_params.guidance.slg_layers" placeholder="7,8,9" /></div>
