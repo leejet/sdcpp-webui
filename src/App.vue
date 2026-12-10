@@ -71,7 +71,7 @@ const dglVisited = ref(false);
 const { theme, resolvedTheme, toggleTheme } = useTheme();
 const themeToggleLabel = computed(() => resolvedTheme.value === "dark" ? "Switch to light mode" : "Switch to dark mode");
 const generationMode = ref<GenerationMode>("image");
-const lightboxOpen = ref(false);
+const lightbox = ref<HTMLDialogElement>();
 const generationDetails = ref<HTMLDialogElement | null>(null);
 const lightboxImageSrc = ref("");
 const lightboxImageAlt = ref("");
@@ -826,12 +826,12 @@ function openLightbox(src: string | null | undefined = previewImageSrc.value, al
     composer.value?.close();
     lightboxImageSrc.value = src;
     lightboxImageAlt.value = alt;
-    lightboxOpen.value = true;
-    void nextTick(() => document.getElementById("lightbox-close")?.focus());
+    void nextTick(() => {
+        if (lightbox.value && !lightbox.value.open) lightbox.value.showModal();
+    });
 }
 
 function closeLightbox(): void {
-    lightboxOpen.value = false;
     lightboxImageSrc.value = "";
     lightboxImageAlt.value = "";
     if (lightboxTrigger?.getClientRects().length) lightboxTrigger.focus();
@@ -1381,9 +1381,10 @@ onBeforeUnmount(() => {
                 <p v-if="statusMessage" class="hint">{{ statusMessage }}</p>
             </div>
         </dialog>
-        <div v-if="lightboxOpen && lightboxImageSrc" class="lightbox" role="dialog" aria-modal="true" aria-label="Expanded image" @click.self="closeLightbox" @keydown.esc.stop.prevent="closeLightbox" @keydown.tab.prevent>
-            <button id="lightbox-close" class="lightbox__close" type="button" @click="closeLightbox">Close</button>
-            <img class="lightbox__image" :src="lightboxImageSrc" :alt="lightboxImageAlt" />
-        </div>
+        <dialog ref="lightbox" class="lightbox image-lightbox" aria-label="Expanded image"
+            @click.self="lightbox?.close()" @close="closeLightbox" @keydown.tab.prevent>
+            <button class="lightbox__close" type="button" autofocus @click="lightbox?.close()">Close</button>
+            <img v-if="lightboxImageSrc" class="lightbox__image" :src="lightboxImageSrc" :alt="lightboxImageAlt" />
+        </dialog>
     </div>
 </template>
