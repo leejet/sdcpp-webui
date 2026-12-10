@@ -13,8 +13,11 @@ export function normalizePollIntervalMs(value: unknown): number {
     return Math.max(1, Math.round(numeric));
 }
 
-export function createStoredRef<T>(key: string, fallbackValue: T, normalize: (value: any) => T = (value) => value): Ref<T> {
-    const state = ref(readStoredValue(key, fallbackValue, normalize)) as Ref<T>;
+type StorageName = "localStorage" | "sessionStorage";
+
+export function createStoredRef<T>(key: string, fallbackValue: T, normalize: (value: any) => T = (value) => value,
+    storage: StorageName = "localStorage"): Ref<T> {
+    const state = ref(readStoredValue(key, fallbackValue, normalize, storage)) as Ref<T>;
 
     watch(state, (value) => {
         const normalized = normalize(value);
@@ -22,15 +25,19 @@ export function createStoredRef<T>(key: string, fallbackValue: T, normalize: (va
             state.value = normalized;
             return;
         }
-        window.localStorage.setItem(key, JSON.stringify(normalized));
-    });
+        try {
+            window[storage].setItem(key, JSON.stringify(normalized));
+        } catch {
+            // Storage can be unavailable or full.
+        }
+    }, { flush: storage === "sessionStorage" ? "sync" : "pre" });
 
     return state;
 }
 
-function readStoredValue<T>(key: string, fallbackValue: T, normalize: (value: any) => T): T {
+function readStoredValue<T>(key: string, fallbackValue: T, normalize: (value: any) => T, storage: StorageName): T {
     try {
-        const storedValue = window.localStorage.getItem(key);
+        const storedValue = window[storage].getItem(key);
         if (storedValue == null) {
             return normalize(fallbackValue);
         }
