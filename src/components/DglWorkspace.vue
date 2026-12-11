@@ -161,6 +161,12 @@ const outputFiles = computed(() => {
     }
     return files;
 });
+function savedMediaUrl(path: string): string | undefined {
+    if (!mediaAllowed.value) return;
+    const file = parseDglMediaPath(path, mediaOutput.value);
+    return file && file.kind !== "audio" ? mediaViewUrl(file.root, file.path, outputRevision.value) : undefined;
+}
+
 const outputPlaceholder = computed(() => {
     const labels = form.value?.outputs.map((output) => output.label) ?? [];
     return labels.length ? labels.join(", ") : "Results";
@@ -757,7 +763,7 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                     <GenerationProgress v-if="active && job && currentRun" :job="job" show-finished-progress />
                     <p v-if="currentRun && (runError || job?.error)" class="status-message status-message--error" role="alert">{{ runError || job?.error?.message }}</p>
                     <div v-if="formResult" class="dgl-output__results">
-                        <DglResult :result="formResult" :fields="resultFields?.length ? resultFields : undefined" :files="outputFiles"
+                        <DglResult :result="formResult" :fields="resultFields?.length ? resultFields : undefined" :files="outputFiles" :saved-media-url="savedMediaUrl"
                             @expand-image="(src, alt) => emit('expand-image', src, alt)" @view-script="(script, name) => scriptDialog?.show(script, name)"
                             @view-saved-script="(url, name) => scriptDialog?.showSaved(url, name)" />
                     </div>
@@ -800,8 +806,9 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
             </div>
             <div v-if="resultDialogOpen" class="generation-details__body">
                 <span class="dgl-unsaved">{{ runResult.type }}</span>
-                <DglResult :result="runResult" @expand-image="(src, alt) => emit('expand-image', src, alt)"
-                    @view-script="(script, name) => scriptDialog?.show(script, name)" />
+                <DglResult :result="runResult" :saved-media-url="savedMediaUrl" @expand-image="(src, alt) => emit('expand-image', src, alt)"
+                    @view-script="(script, name) => scriptDialog?.show(script, name)"
+                    @view-saved-script="(url, name) => scriptDialog?.showSaved(url, name)" />
             </div>
         </dialog>
         <GenerationScriptDialog ref="scriptDialog" open-label="Open as draft" :open-draft="openImportedDraft" />

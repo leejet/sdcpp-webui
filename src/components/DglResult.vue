@@ -9,6 +9,8 @@ const props = defineProps<{
     result: NonNullable<DglJob["result"]>;
     fields?: DglFormOutput[];
     files?: Record<string, { url: string; kind: DglMediaKind; compareUrl?: string; compareLabel?: string } | undefined>;
+    // Resolves a returned path, such as from media::save, to a viewable image or video.
+    savedMediaUrl?: (path: string) => string | undefined;
 }>();
 const emit = defineEmits<{
     (event: "expand-image", src: string, alt: string): void;
@@ -60,6 +62,14 @@ function isText(output: DglOutput): boolean {
     return typeof output.value === "string" && output.dtype === 1 && output.shape.length === 1;
 }
 
+function savedOutputUrl(output: DglOutput): string | undefined {
+    return isText(output) ? props.savedMediaUrl?.(output.value as string) : undefined;
+}
+
+function fileName(path: string): string {
+    return path.split(/[/\\]/).pop() || path;
+}
+
 function mediaUrl(media: DglMedia): string {
     return `data:${media.mime_type};base64,${media.b64_json}`;
 }
@@ -76,7 +86,7 @@ function mediaUrl(media: DglMedia): string {
             <p v-else class="dgl-result__shape">Saved to <code>{{ path }}</code></p>
             <div v-if="files?.[name] && files[name]!.kind !== 'audio'" class="dgl-result__actions">
                 <button class="btn-ghost" type="button" aria-haspopup="dialog" :aria-label="'View generation script for ' + label"
-                    @click="emit('view-saved-script', files[name]!.url, path.split(/[/\\]/).pop() || name)">Script</button>
+                    @click="emit('view-saved-script', files[name]!.url, fileName(path))">Script</button>
             </div>
         </template>
         <template v-else-if="media">
@@ -101,6 +111,10 @@ function mediaUrl(media: DglMedia): string {
                 <span>{{ output.bytes.toLocaleString() }} B</span>
             </div>
             <pre v-if="output.value !== undefined">{{ output.value ?? 'null' }}</pre>
+            <div v-if="savedOutputUrl(output)" class="dgl-result__actions">
+                <button class="btn-ghost" type="button" aria-haspopup="dialog" :aria-label="'View generation script for ' + label"
+                    @click="emit('view-saved-script', savedOutputUrl(output)!, fileName(output.value as string))">Script</button>
+            </div>
         </template>
         <p v-else class="dgl-result__shape">The script did not return "{{ name }}".</p>
     </article>
