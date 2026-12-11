@@ -49,8 +49,11 @@ const items = computed<ResultItem[]>(() => {
             ? { key: name, name, label, path: field.path }
             : { key: name, name, label, media: mediaByName.get(name), output: outputsByName.get(name) });
     }
-    // Each media dict is also flattened into a mime_type string output.
-    const mimeOutputs = new Set(media.map((item) => item.name === "result" ? "mime_type" : `${item.name}.mime_type`));
+    // Each media dict is also flattened into a mime_type string output. Root
+    // media is named "result" too, but flattens without the field prefix.
+    const outputNames = new Set(outputs.map((item) => item.name));
+    const mimeOutputs = new Set(media.map(({ name }) =>
+        name !== "result" || outputNames.has("result.mime_type") ? `${name}.mime_type` : "mime_type"));
     return [
         ...media.map((item) => ({ key: `media:${item.name}`, name: item.name, label: item.name, media: item })),
         ...outputs.filter((item) => !mimeOutputs.has(item.name))
