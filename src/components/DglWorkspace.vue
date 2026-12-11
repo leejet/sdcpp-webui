@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { getCapabilities, getJob, getMediaFiles, getModelFiles, mediaViewUrl, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
+import { getCapabilities, getJob, getMediaFiles, getModelFiles, inspectDglFile, mediaViewUrl, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
 import { dglInputKey, hasDglNumberSpecifier, isDglFormValueStale, parseDglForm, writeDglFormValue, prepareDglFormRun, readDglStringVariable, type DglForm, type DglFormInput, type DglMediaInput, type DglFormOutput, type DglFormValue } from "../lib/dglForm";
 import { parseDglMediaPath, type DglMediaKind } from "../lib/dglMedia";
 import { describeDglNumberRules, validateDglNumber } from "../lib/dglNumbers";
 import { dglSessionKey, normalizeDglSession, type DglDocument, type DglDocumentKind, type DglSession } from "../lib/dglSession";
 import { createStoredRef } from "../lib/settings";
-import type { DglJob, MediaFile, MediaOutput, ModelFile } from "../lib/types";
+import type { DglJob, DglSource, MediaFile, MediaOutput, ModelFile } from "../lib/types";
 import AutosizeTextarea from "./AutosizeTextarea.vue";
 import ChevronIcon from "./ChevronIcon.vue";
 import DglEditor from "./DglEditor.vue";
@@ -15,6 +15,7 @@ import DglMediaFile from "./DglMediaFile.vue";
 import GeneratingCanvas from "./GeneratingCanvas.vue";
 import DglResult from "./DglResult.vue";
 import GenerationProgress from "./GenerationProgress.vue";
+import GenerationScriptDialog from "./GenerationScriptDialog.vue";
 import SearchableSelect from "./SearchableSelect.vue";
 import UploadCard from "./UploadCard.vue";
 
@@ -261,15 +262,17 @@ function refreshFiles(restoreLast = false): Promise<void> {
         files.value = scripts.value.scripts;
         if (reloadOpened && !modified.value && opened.value.kind !== "draft") {
             const { id, kind } = opened.value;
+            const revision = documentRevision.value;
             const response = await (kind === "script" ? loadDglScript(id) : loadDglTemplate(id));
-            setDocument(id, response.source, kind, false);
+            if (documentRevision.value === revision) setDocument(id, response.source, kind, false);
             return;
         }
         if (restoreLast && !session.value && lastOpened.value && opened.value.kind === "draft" && !modified.value) {
             const name = lastOpened.value;
             if (files.value.includes(name)) {
+                const revision = documentRevision.value;
                 const script = await loadDglScript(name);
-                setDocument(name, script.source, "script");
+                if (documentRevision.value === revision) setDocument(name, script.source, "script");
                 return;
             }
             lastOpened.value = "";
@@ -284,6 +287,64 @@ function mayReplaceDocument(): boolean {
     return !modified.value || window.confirm("Discard unsaved changes?");
 }
 
+function openImportedDraft(script: DglSource, name: string): boolean {
+    if (!mayReplaceDocument()) return false;
+    const stem = name.replace(/\.[^.]+$/, "").replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[.-]+|[.-]+$/g, "");
+    fileError.value = "";
+    resultDialog.value?.close();
+    setDocument(nextName(stem || "imported"), script.source, "draft");
+    cleanSource.value = "";
+    void nextTick(() => editor.value?.focus());
+    return true;
+}
+
+defineExpose({ openImportedDraft });
+
+const scriptDialog = ref<InstanceType<typeof GenerationScriptDialog>>();
+const dropMessage = ref("");
+const dropFailed = ref(false);
+let dropRequest: AbortController | undefined;
+
+function onFileDragover(event: DragEvent): void {
+    if (!event.defaultPrevented && event.dataTransfer?.types.includes("Files")) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+    }
+}
+
+async function onFileDrop(event: DragEvent): Promise<void> {
+    const files = event.dataTransfer?.files;
+    if (event.defaultPrevented || !files?.length) return;
+    event.preventDefault();
+    dropRequest?.abort();
+    dropFailed.value = false;
+    if (files.length !== 1) {
+        dropMessage.value = "Drop a single file to open its DGL script.";
+        dropFailed.value = true;
+        return;
+    }
+    const file = files[0];
+    const request = new AbortController();
+    dropRequest = request;
+    dropMessage.value = "Reading the DGL script…";
+    try {
+        const report = /\.dgl$/i.test(file.name)
+            ? { status: "found" as const, source: await file.text() }
+            : await inspectDglFile(file, request.signal);
+        if (request.signal.aborted) return;
+        dropMessage.value = report.status === "found" ? ""
+            : report.status === "invalid" ? "The embedded DGL script in this file is damaged."
+                : report.status === "unsupported" ? "Drop a .dgl file or an image or video that contains a DGL script."
+                    : "This file has no embedded DGL script.";
+        dropFailed.value = report.status !== "found";
+        if (report.status === "found") openImportedDraft(report, file.name);
+    } catch (error) {
+        if (request.signal.aborted) return;
+        dropMessage.value = error instanceof Error ? error.message : String(error);
+        dropFailed.value = true;
+    }
+}
+
 function newScript(): void {
     if (!mayReplaceDocument()) return;
     fileError.value = "";
@@ -294,16 +355,18 @@ function newScript(): void {
 function openScript(file: string): Promise<void> | undefined {
     if (file === openedName.value || !mayReplaceDocument()) return;
     return fileAction(async () => {
+        const revision = documentRevision.value;
         const response = await loadDglScript(file);
-        setDocument(file, response.source, "script");
+        if (documentRevision.value === revision) setDocument(file, response.source, "script");
     });
 }
 
 function openTemplate(id: string): Promise<void> | undefined {
     if (id === openedTemplate.value || !mayReplaceDocument()) return;
     return fileAction(async () => {
+        const revision = documentRevision.value;
         const response = await loadDglTemplate(id);
-        setDocument(id, response.source, "template");
+        if (documentRevision.value === revision) setDocument(id, response.source, "template");
     });
 }
 
@@ -324,9 +387,10 @@ function saveScript(requested: string): Promise<void> | undefined {
     const target = path.endsWith(".dgl") ? path : path + ".dgl";
     return fileAction(async () => {
         const text = source.value;
+        const revision = documentRevision.value;
         const saved = await saveDglScript(target, text, target === openedName.value ? cleanSource.value : undefined);
         if (!files.value.includes(saved.name)) files.value = [...files.value, saved.name].sort();
-        setDocument(saved.name, text, "script", false);
+        if (documentRevision.value === revision) setDocument(saved.name, text, "script", false);
         saveNameDialog.value?.close();
     });
 }
@@ -458,6 +522,7 @@ watch(() => props.serverAuthRevision, (revision) => {
 }, { immediate: true });
 onBeforeUnmount(() => {
     runAbort?.abort();
+    dropRequest?.abort();
     for (const { url } of previewFiles.values()) URL.revokeObjectURL(url);
     for (const url of runFileUrls.values()) URL.revokeObjectURL(url);
 });
@@ -515,7 +580,7 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
 </script>
 
 <template>
-    <main class="dgl-workspace" aria-label="DGL workspace">
+    <main class="dgl-workspace" aria-label="DGL workspace" @dragover="onFileDragover" @drop="onFileDrop">
         <aside class="panel dgl-files" aria-label="Scripts and templates">
             <div class="dgl-files__head">
                 <div class="dgl-heading">
@@ -592,14 +657,16 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                     <button class="btn dgl-btn-sm dgl-run" type="button" :disabled="showForm ? !canRunForm : !canRun" title="Ctrl / ⌘ + Enter" @click="runScript">{{ running ? 'Running…' : 'Run' }}</button>
                 </div>
             </div>
+            <p v-if="dropMessage" class="status-message" :class="{ 'status-message--error': dropFailed }" role="status">{{ dropMessage }}</p>
             <p v-if="fileError && !namingFile" class="status-message status-message--error" role="alert">{{ fileError }}</p>
             <p v-if="formState.error" class="status-message status-message--error" role="alert">{{ formState.error }}</p>
             <p v-if="!showForm && (runError || job?.error)" class="status-message status-message--error" role="alert">{{ runError || job?.error?.message }}</p>
             <div v-show="!showForm" class="dgl-editor__source">
                 <DglEditor ref="editor" v-model="source" :document-revision="documentRevision" :read-only="busy"
                     :media-view="canViewMedia && !showForm" :media-output="mediaOutput" :output-revision="outputRevision" :saved-paths="savedPaths"
-                    @save="saveCurrentScript" @save-as="showSaveAs" @run="runScript"
-                    @expand-image="(src, alt) => emit('expand-image', src, alt)" />
+                    @save="saveCurrentScript" @save-as="showSaveAs" @run="runScript" @drop-file="onFileDrop"
+                    @expand-image="(src, alt) => emit('expand-image', src, alt)"
+                    @view-saved-script="(url, name) => scriptDialog?.showSaved(url, name)" />
             </div>
             <GenerationProgress v-if="active && job && !showForm" class="dgl-progress" :job="job" show-finished-progress>
                 <template #actions>
@@ -691,7 +758,8 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                     <p v-if="currentRun && (runError || job?.error)" class="status-message status-message--error" role="alert">{{ runError || job?.error?.message }}</p>
                     <div v-if="formResult" class="dgl-output__results">
                         <DglResult :result="formResult" :fields="resultFields?.length ? resultFields : undefined" :files="outputFiles"
-                            @expand-image="(src, alt) => emit('expand-image', src, alt)" />
+                            @expand-image="(src, alt) => emit('expand-image', src, alt)" @view-script="(script, name) => scriptDialog?.show(script, name)"
+                            @view-saved-script="(url, name) => scriptDialog?.showSaved(url, name)" />
                     </div>
                     <div v-else-if="running" class="dgl-output__generating"
                         :style="{ aspectRatio: String(generatingRatio), width: `min(100%, ${Math.round(480 * generatingRatio)}px)` }">
@@ -732,9 +800,11 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
             </div>
             <div v-if="resultDialogOpen" class="generation-details__body">
                 <span class="dgl-unsaved">{{ runResult.type }}</span>
-                <DglResult :result="runResult" @expand-image="(src, alt) => emit('expand-image', src, alt)" />
+                <DglResult :result="runResult" @expand-image="(src, alt) => emit('expand-image', src, alt)"
+                    @view-script="(script, name) => scriptDialog?.show(script, name)" />
             </div>
         </dialog>
+        <GenerationScriptDialog ref="scriptDialog" open-label="Open as draft" :open-draft="openImportedDraft" />
     </main>
 </template>
 

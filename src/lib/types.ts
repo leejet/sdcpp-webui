@@ -186,6 +186,7 @@ export interface Capabilities {
 export interface ImageOutput {
   index: number;
   b64_json: string;
+  generation_info?: string;
 }
 
 export type JobKind = "img_gen" | "vid_gen";
@@ -197,6 +198,7 @@ export interface JobResult {
   mime_type?: string;
   fps?: number;
   frame_count?: number;
+  generation_info?: string;
 }
 
 export interface Job {
@@ -312,8 +314,15 @@ export interface DglMedia {
         "video/webm" | "video/x-msvideo" | "video/mp4" |
         "audio/wav" | "audio/flac" | "audio/mpeg" | "audio/mp4";
     b64_json?: string;
+    dgl?: DglSource;
     error?: { code: string; message: string };
 }
+
+export interface DglSource {
+    source: string;
+}
+
+export type DglSourceInspection = ({ status: "found" } & DglSource) | { status: "missing" | "unsupported" | "invalid" };
 
 export interface DglJobInput {
     type: "string" | "bytes";

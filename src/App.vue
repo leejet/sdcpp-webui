@@ -18,7 +18,9 @@ import GenerationProgress from "./components/GenerationProgress.vue";
 import ImageCompare from "./components/ImageCompare.vue";
 import GeneratingCanvas from "./components/GeneratingCanvas.vue";
 import DglWorkspace from "./components/DglWorkspace.vue";
+import GenerationScriptDialog from "./components/GenerationScriptDialog.vue";
 import { cancelJob, getCapabilities, getJob, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
+import type { DglSource } from "./lib/types";
 import { applyRecipeDefaults, buildRequestBodyForMode, createBlankForm, formFromCapabilities } from "./lib/form";
 import { availableCacheModes, featuresForMode, supportsEta, supportsFlowShift, usesSCM } from "./lib/generation-features";
 import { dglSessionKey } from "./lib/dglSession";
@@ -71,6 +73,8 @@ const settingsOpen = ref(false);
 const settingsDialog = ref<HTMLDialogElement>();
 const dglOpen = createStoredRef(dglSessionKey("open"), false, (value: unknown) => value === true, "sessionStorage");
 const dglVisited = ref(dglOpen.value);
+const dglWorkspace = ref<InstanceType<typeof DglWorkspace>>();
+const scriptDialog = ref<InstanceType<typeof GenerationScriptDialog>>();
 const { theme, resolvedTheme, toggleTheme } = useTheme();
 const themeToggleLabel = computed(() => resolvedTheme.value === "dark" ? "Switch to light mode" : "Switch to dark mode");
 const generationMode = ref<GenerationMode>("image");
@@ -246,6 +250,11 @@ const previewMode = computed(() => supportsPreview.value && previewModes.value.i
 const currentStatus = computed(() => currentJob.value?.status || "idle");
 const currentJobKind = computed(() => currentJob.value?.kind || null);
 const currentImages = computed(() => currentJobKind.value === "img_gen" ? currentJob.value?.result?.images || [] : []);
+const selectedGenerationSource = computed(() => {
+    const index = Math.min(selectedOutputIndex.value, currentImages.value.length - 1);
+    const source = currentJobKind.value === "vid_gen" ? currentJob.value?.result?.generation_info : currentImages.value[index]?.generation_info;
+    return typeof source === "string" && source.trim() ? source : undefined;
+});
 const selectedImage = computed(() => {
     if (!currentImages.value.length) {
         return null;
@@ -545,6 +554,14 @@ function showPage(dgl: boolean): void {
     composer.value?.close();
     dglOpen.value = dgl;
     if (dgl) dglVisited.value = true;
+}
+
+async function openDglDraft(script: DglSource, name: string): Promise<boolean> {
+    dglVisited.value = true;
+    await nextTick();
+    if (!dglWorkspace.value?.openImportedDraft(script, name)) return false;
+    showPage(true);
+    return true;
 }
 
 watch(settingsOpen, (open) => {
@@ -853,16 +870,25 @@ async function onPaste(event: ClipboardEvent): Promise<void> {
 }
 
 function onReferenceDragover(event: DragEvent): void {
-    if (event.dataTransfer?.types.includes("Files") && (hasFeature("init_image") || hasFeature("ref_images"))) {
+    if (event.dataTransfer?.types.includes("Files")) {
         event.preventDefault();
         event.dataTransfer.dropEffect = "copy";
     }
 }
 
 async function onReferenceDrop(event: DragEvent): Promise<void> {
-    if (event.defaultPrevented || !event.dataTransfer?.files.length) return;
+    const files = event.dataTransfer?.files;
+    if (event.defaultPrevented || !files?.length) return;
     event.preventDefault();
-    await acceptReferenceFiles(event.dataTransfer.files);
+    if (files.length === 1 && /\.dgl$/i.test(files[0].name)) {
+        try {
+            await openDglDraft({ source: await files[0].text() }, files[0].name);
+        } catch (error) {
+            setMessage(error instanceof Error ? error.message : String(error), "error");
+        }
+        return;
+    }
+    await acceptReferenceFiles(files);
 }
 
 async function acceptReferenceFiles(files: FileList): Promise<void> {
@@ -1053,7 +1079,7 @@ onBeforeUnmount(() => {
                 <div v-if="capabilitiesError" class="status-message status-message--error">{{ capabilitiesError }}</div>
             </div>
         </dialog>
-        <DglWorkspace v-if="dglVisited" v-show="dglOpen" :active="dglOpen" :poll-interval-ms="pollIntervalMs"
+        <DglWorkspace v-if="dglVisited" v-show="dglOpen" ref="dglWorkspace" :active="dglOpen" :poll-interval-ms="pollIntervalMs"
             :server-auth-revision="serverAuthRevision" @expand-image="openLightbox" />
         <main v-show="!dglOpen" class="studio-workspace">
             <section class="output-stage" aria-label="Generated output" @dragover="onReferenceDragover" @drop="onReferenceDrop">
@@ -1118,6 +1144,8 @@ onBeforeUnmount(() => {
                                 <button v-else-if="comparisonInputs" class="btn-ghost stage-compare-button" type="button" :aria-pressed="comparisonIndex !== null"
                                     @click="comparisonIndex = comparisonIndex === null ? 0 : null">Compare</button>
                                 <button class="btn-ghost" type="button" aria-haspopup="dialog" @click="generationDetails?.showModal()">Details</button>
+                                <button v-if="selectedGenerationSource" class="btn-ghost" type="button" aria-haspopup="dialog"
+                                    @click="scriptDialog?.show({ source: selectedGenerationSource }, currentJob?.id ?? '')">Script</button>
                                 <button v-if="downloadableSrc" class="btn-secondary" type="button" @click="downloadSelected">Download</button>
                             </div>
                         </template>
@@ -1408,6 +1436,7 @@ onBeforeUnmount(() => {
                 <p v-if="statusMessage" class="hint">{{ statusMessage }}</p>
             </div>
         </dialog>
+        <GenerationScriptDialog ref="scriptDialog" open-label="Open in DGL" :open-draft="openDglDraft" />
         <dialog ref="lightbox" class="lightbox image-lightbox" aria-label="Expanded image"
             @click.self="lightbox?.close()" @close="closeLightbox" @keydown.tab.prevent>
             <button class="lightbox__close" type="button" autofocus @click="lightbox?.close()">Close</button>

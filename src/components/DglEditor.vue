@@ -23,6 +23,8 @@ const emit = defineEmits<{
     (event: "update:modelValue", value: string): void;
     (event: "save" | "save-as" | "run"): void;
     (event: "expand-image", src: string, alt: string): void;
+    (event: "drop-file", e: DragEvent): void;
+    (event: "view-saved-script", url: string, name: string): void;
 }>();
 
 type MediaKind = DglMediaKind;
@@ -43,6 +45,12 @@ const pendingMedia = new WeakMap<HTMLElement, IntersectionObserver>();
 const renderedMedia = new WeakMap<HTMLElement, RenderedMedia[]>();
 const tabSize = 4;
 let view: EditorView | undefined;
+
+function onFileDrop(event: DragEvent): void {
+    if (!event.dataTransfer?.files.length) return;
+    event.stopPropagation();
+    emit("drop-file", event);
+}
 
 function openVideo(kind: ExpandedVideo["kind"], file: MediaPreview, position: number): void {
     expandedVideo.value = { kind, url: file.url, path: file.path, position };
@@ -134,6 +142,8 @@ class MediaWidget extends WidgetType {
                     block.classList.remove("dgl-media-empty");
                     if (response?.ok) {
                         media.load(response);
+                        if (file.kind !== "audio")
+                            addScriptButton(card, file, lifetime.signal);
                         editor.requestMeasure();
                     } else {
                         unavailable();
@@ -164,6 +174,20 @@ class MediaWidget extends WidgetType {
         renderedMedia.get(block)?.forEach((media) => media.destroy());
         renderedMedia.delete(block);
     }
+}
+
+const codeIcon = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4 2 8l3.5 4M10.5 4 14 8l-3.5 4"/></svg>';
+
+function addScriptButton(card: HTMLElement, file: MediaPreview, signal: AbortSignal): void {
+    const button = card.appendChild(card.ownerDocument.createElement("button"));
+    button.type = "button";
+    button.className = "dgl-preview-script";
+    button.innerHTML = codeIcon;
+    button.title = "View generation script";
+    button.setAttribute("aria-label", "View generation script for " + file.path);
+    button.setAttribute("aria-haspopup", "dialog");
+    button.addEventListener("click", () => emit("view-saved-script", file.url, file.path.split(/[/\\]/).pop() ?? file.path), { signal });
 }
 
 function addPreviewResizeHandle(editor: EditorView, block: HTMLElement, card: HTMLElement, path: string,
@@ -432,7 +456,7 @@ defineExpose({ focus: () => view?.focus() });
 </script>
 
 <template>
-    <div ref="host" class="dgl-code"></div>
+    <div ref="host" class="dgl-code" @drop.capture="onFileDrop"></div>
     <dialog v-if="expandedVideo" ref="videoDialog" class="lightbox dgl-video-dialog"
         :aria-label="'Expanded video ' + expandedVideo.path" @click.self="videoDialog?.close()" @close="clearExpandedVideo">
         <button class="lightbox__close" type="button" autofocus @click="videoDialog?.close()">Close</button>
@@ -505,6 +529,20 @@ defineExpose({ focus: () => view?.focus() });
     padding-inline-end: 16px;
 }
 .dgl-code :deep(.dgl-media-block .dgl-media-resized) { max-width: 100%; max-height: min(67dvh, 760px); }
+.dgl-code :deep(.dgl-preview-script) {
+    position: absolute;
+    inset: 0 0 auto auto;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    color: var(--muted);
+    background: transparent;
+    cursor: pointer;
+}
+.dgl-code :deep(.dgl-preview-script:is(:hover, :focus-visible)) { color: var(--primary); }
 .dgl-code :deep(.dgl-preview-resize) {
     position: absolute;
     inset: auto 0 0 auto;

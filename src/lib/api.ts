@@ -1,4 +1,4 @@
-import type { Capabilities, Job, Recipe, MediaFile, ModelFile, ModelStatus, CatalogError, DglJob, DglJobInput, ProgressJob } from "./types";
+import type { Capabilities, Job, Recipe, MediaFile, ModelFile, ModelStatus, CatalogError, DglJob, DglJobInput, DglSourceInspection, ProgressJob } from "./types";
 
 function withBase(baseUrl: string, path: string): string {
     const base = String(baseUrl || window.location.pathname).trim().replace(/\/+$/, "");
@@ -76,6 +76,25 @@ export function mediaViewUrl(root: string, path: string, revision = 0): string {
     const params = new URLSearchParams({ root, path });
     if (revision) params.set("v", String(revision));
     return withBase("", "/sdcpp/v1/view?" + params);
+}
+
+const mediaMetadataPath = "/sdcpp/v1/media/metadata";
+
+export function inspectDglFile(file: Blob, signal?: AbortSignal): Promise<DglSourceInspection> {
+    if (file.size > 256 * 1024 * 1024) {
+        return Promise.reject(new Error("The file exceeds the 256 MiB DGL import limit."));
+    }
+    return fetchJson("", mediaMetadataPath, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+        signal,
+    });
+}
+
+export function inspectSavedDglMedia(viewUrl: string, signal?: AbortSignal): Promise<DglSourceInspection> {
+    const params = new URL(viewUrl, window.location.href).search;
+    return fetchJson("", mediaMetadataPath + params, { cache: "no-store", signal });
 }
 
 export function submitImageJob(baseUrl: string, body: unknown): Promise<Job> {
