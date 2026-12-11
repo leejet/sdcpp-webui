@@ -3,6 +3,12 @@ import type { MediaOutput } from "./types";
 export type DglMediaKind = "image" | "video" | "avi" | "audio";
 export type DglMediaPath = { root: string; path: string; label: string; kind: DglMediaKind };
 
+// A dropped script opens as a draft, so media inputs let it bubble past them.
+export function droppedDglScript(event: DragEvent): File | undefined {
+    const files = event.dataTransfer?.files;
+    return files?.length === 1 && /\.dgl$/i.test(files[0].name) ? files[0] : undefined;
+}
+
 function outputRelativePath(value: string, output?: MediaOutput): string | undefined {
     for (const directory of output?.paths ?? ["output"]) {
         if (directory === ".") {

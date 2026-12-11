@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import ChevronIcon from "./ChevronIcon.vue";
+import { droppedDglScript } from "../lib/dglMedia";
 import { createStoredRef } from "../lib/settings";
 import type { GenerationFeatures, GenerationForm, GenerationMode, ImageEntry, ImageTarget, MediaReference } from "../lib/types";
 
@@ -101,6 +102,9 @@ function pickReplacement(input: InputItem, image: ImageEntry, event: Event): voi
 
 function drop(input: InputItem, event: DragEvent): void {
     dragging.value = null;
+    if (droppedDglScript(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
     select(input, event.dataTransfer?.files);
 }
 
@@ -125,7 +129,7 @@ function remove(input: InputItem, index: number): void {
         <div v-show="expanded" id="reference-inputs-rows" class="reference-inputs__rows">
             <div v-for="group in groups" :key="group.label" class="reference-inputs__row" role="group" :aria-label="group.label">
                 <div v-for="input in group.inputs" :key="input.target" class="reference-input" :class="{ 'reference-input--dragging': dragging === input.target }"
-                    @dragover.prevent.stop="dragging = input.target" @dragleave.self="dragging = null" @drop.prevent.stop="drop(input, $event)">
+                    @dragover.prevent.stop="dragging = input.target" @dragleave.self="dragging = null" @drop="drop(input, $event)">
                     <template v-if="input.multiple">
                         <div v-for="(image, index) in images(input)" :key="`${index}-${image.name}`" class="reference-input__item">
                             <button class="reference-input__tile" type="button" :aria-label="`Preview ${input.label} ${index + 1}`" :title="image.name" @click="emit('preview', image)"><img :src="image.dataUrl" :alt="image.name" /></button>

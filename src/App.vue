@@ -23,6 +23,7 @@ import { cancelJob, getCapabilities, getJob, readServerApiKey, saveServerApiKey,
 import type { DglSource } from "./lib/types";
 import { applyRecipeDefaults, buildRequestBodyForMode, createBlankForm, formFromCapabilities } from "./lib/form";
 import { availableCacheModes, featuresForMode, supportsEta, supportsFlowShift, usesSCM } from "./lib/generation-features";
+import { droppedDglScript } from "./lib/dglMedia";
 import { dglSessionKey } from "./lib/dglSession";
 import { assignImageEntries, clearImageEntries, filesToImageEntries, removeImageEntry } from "./lib/images";
 import { createStoredRef, normalizePollIntervalMs, normalizePreviewInterval } from "./lib/settings";
@@ -880,9 +881,10 @@ async function onReferenceDrop(event: DragEvent): Promise<void> {
     const files = event.dataTransfer?.files;
     if (event.defaultPrevented || !files?.length) return;
     event.preventDefault();
-    if (files.length === 1 && /\.dgl$/i.test(files[0].name)) {
+    const script = droppedDglScript(event);
+    if (script) {
         try {
-            await openDglDraft({ source: await files[0].text() }, files[0].name);
+            await openDglDraft({ source: await script.text() }, script.name);
         } catch (error) {
             setMessage(error instanceof Error ? error.message : String(error), "error");
         }

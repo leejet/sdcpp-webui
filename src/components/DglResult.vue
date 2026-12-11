@@ -75,7 +75,7 @@ function mediaUrl(media: DglMedia): string {
             <p v-else-if="hasDglNumberSpecifier(path)" class="dgl-result__shape">Return <code>{{ name }}</code> from <code>main</code> to preview the numbered file.</p>
             <p v-else class="dgl-result__shape">Saved to <code>{{ path }}</code></p>
             <div v-if="files?.[name] && files[name]!.kind !== 'audio'" class="dgl-result__actions">
-                <button class="btn-ghost" type="button" aria-haspopup="dialog"
+                <button class="btn-ghost" type="button" aria-haspopup="dialog" :aria-label="'View generation script for ' + label"
                     @click="emit('view-saved-script', files[name]!.url, path.split(/[/\\]/).pop() || name)">Script</button>
             </div>
         </template>
@@ -89,9 +89,9 @@ function mediaUrl(media: DglMedia): string {
                 <video v-else-if="media.mime_type === 'video/webm' || media.mime_type === 'video/mp4'" :src="mediaUrl(media)" controls preload="metadata" />
                 <audio v-else-if="media.mime_type.startsWith('audio/')" :src="mediaUrl(media)" controls preload="metadata" />
                 <div class="dgl-result__actions">
-                    <a class="btn-ghost" :href="mediaUrl(media)" :download="name + extensions[media.mime_type]">Download</a>
+                    <a class="btn-ghost" :href="mediaUrl(media)" :download="name + extensions[media.mime_type]" :aria-label="'Download ' + label">Download</a>
                     <button v-if="media.dgl" class="btn-ghost" type="button" aria-haspopup="dialog"
-                        @click="emit('view-script', media.dgl!, name + extensions[media.mime_type])">Script</button>
+                        :aria-label="'View generation script for ' + label" @click="emit('view-script', media.dgl!, name + extensions[media.mime_type])">Script</button>
                 </div>
             </template>
         </template>

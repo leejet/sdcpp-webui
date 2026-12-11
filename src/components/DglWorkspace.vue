@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { getCapabilities, getJob, getMediaFiles, getModelFiles, inspectDglFile, mediaViewUrl, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
 import { dglInputKey, hasDglNumberSpecifier, isDglFormValueStale, parseDglForm, writeDglFormValue, prepareDglFormRun, readDglStringVariable, type DglForm, type DglFormInput, type DglMediaInput, type DglFormOutput, type DglFormValue } from "../lib/dglForm";
-import { parseDglMediaPath, type DglMediaKind } from "../lib/dglMedia";
+import { droppedDglScript, parseDglMediaPath, type DglMediaKind } from "../lib/dglMedia";
 import { describeDglNumberRules, validateDglNumber } from "../lib/dglNumbers";
 import { dglSessionKey, normalizeDglSession, type DglDocument, type DglDocumentKind, type DglSession } from "../lib/dglSession";
 import { createStoredRef } from "../lib/settings";
@@ -328,7 +328,7 @@ async function onFileDrop(event: DragEvent): Promise<void> {
     dropRequest = request;
     dropMessage.value = "Reading the DGL script…";
     try {
-        const report = /\.dgl$/i.test(file.name)
+        const report = droppedDglScript(event)
             ? { status: "found" as const, source: await file.text() }
             : await inspectDglFile(file, request.signal);
         if (request.signal.aborted) return;

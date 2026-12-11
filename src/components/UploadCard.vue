@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import { droppedDglScript } from "../lib/dglMedia";
 
 const props = withDefaults(defineProps<{
     label: string;
@@ -28,13 +29,16 @@ function pick(event: Event): void {
 
 function drop(event: DragEvent): void {
     dragging.value = false;
+    if (droppedDglScript(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
     select(event.dataTransfer?.files);
 }
 </script>
 
 <template>
     <div class="upload-card" :class="{ 'upload-card--active': dragging }"
-        @dragover.prevent.stop="dragging = !disabled" @dragleave="dragging = false" @drop.prevent.stop="drop">
+        @dragover.prevent.stop="dragging = !disabled" @dragleave="dragging = false" @drop="drop">
         <div class="upload-card__drop"><slot /></div>
         <div class="upload-card__actions">
             <button class="btn-ghost" type="button" :disabled="disabled" @click="input?.click()">{{ selected ? "Replace" : "Select" }}</button>
