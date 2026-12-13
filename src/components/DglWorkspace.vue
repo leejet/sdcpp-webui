@@ -34,7 +34,13 @@ const templates = ref<string[]>([]);
 const templateError = ref("");
 const fileSearch = ref("");
 const source = ref(restored?.source ?? starter);
-const lastOpened = createStoredRef("sdcpp-webui-dgl-last-script", "", (value: unknown) => typeof value === "string" ? value : "");
+type LastDocument = { kind: "script" | "template"; id: string } | null;
+// Older versions stored only a script name.
+const lastOpened = createStoredRef<LastDocument>("sdcpp-webui-dgl-last-script", null, (value: unknown) => {
+    if (typeof value === "string") return value ? { kind: "script", id: value } : null;
+    const last = value as { kind?: unknown; id?: unknown } | null;
+    return last && (last.kind === "script" || last.kind === "template") && typeof last.id === "string" && last.id ? { kind: last.kind, id: last.id } : null;
+});
 const opened = ref<DglDocument>(restored?.document ?? { kind: "draft", id: "untitled.dgl" });
 const openedName = computed(() => opened.value.kind === "script" ? opened.value.id : "");
 const openedTemplate = computed(() => opened.value.kind === "template" ? opened.value.id : "");
@@ -228,7 +234,7 @@ function setDocument(id: string, text: string, kind: DglDocumentKind, replaceEdi
     source.value = text;
     cleanSource.value = text;
     opened.value = { kind, id };
-    if (kind === "script") lastOpened.value = id;
+    if (kind === "script" || kind === "template") lastOpened.value = { kind, id };
     if (replaceEditor) {
         documentRevision.value += 1;
         formValues.value.clear();
@@ -378,15 +384,15 @@ function refreshFiles(restoreLast = false): Promise<void> {
             if (documentRevision.value === revision) setDocument(id, response.source, kind, false);
             return;
         }
-        if (restoreLast && !session.value && lastOpened.value && opened.value.kind === "draft" && !modified.value) {
-            const name = lastOpened.value;
-            if (files.value.includes(name)) {
+        const last = lastOpened.value;
+        if (restoreLast && !session.value && last && opened.value.kind === "draft" && !modified.value) {
+            if ((last.kind === "script" ? files.value : templates.value).includes(last.id)) {
                 const revision = documentRevision.value;
-                const script = await loadDglScript(name);
-                if (documentRevision.value === revision) setDocument(name, script.source, "script");
+                const response = await (last.kind === "script" ? loadDglScript(last.id) : loadDglTemplate(last.id));
+                if (documentRevision.value === revision) setDocument(last.id, response.source, last.kind);
                 return;
             }
-            lastOpened.value = "";
+            lastOpened.value = null;
         }
         if (!session.value && opened.value.kind === "draft" && !modified.value && opened.value.id === "untitled.dgl") {
             setDocument(nextName("untitled"), source.value, "draft");

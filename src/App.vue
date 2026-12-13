@@ -72,7 +72,10 @@ const notificationStatusMessage = computed(() => {
 });
 const settingsOpen = ref(false);
 const settingsDialog = ref<HTMLDialogElement>();
-const dglOpen = createStoredRef(dglSessionKey("open"), false, (value: unknown) => value === true, "sessionStorage");
+// Each tab keeps its own page; a new tab starts on the page last used in any tab.
+const lastDglOpen = createStoredRef(dglSessionKey("open"), false, (value: unknown) => value === true);
+const dglOpen = createStoredRef(dglSessionKey("open"), lastDglOpen.value, (value: unknown) => value === true, "sessionStorage");
+watch(dglOpen, (open) => { lastDglOpen.value = open; });
 const dglVisited = ref(dglOpen.value);
 const dglWorkspace = ref<InstanceType<typeof DglWorkspace>>();
 const scriptDialog = ref<InstanceType<typeof GenerationScriptDialog>>();
