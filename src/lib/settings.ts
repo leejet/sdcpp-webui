@@ -21,12 +21,14 @@ export function createStoredRef<T>(key: string, fallbackValue: T, normalize: (va
 
     watch(state, (value) => {
         const normalized = normalize(value);
-        if (normalized !== value) {
+        const serialized = JSON.stringify(normalized);
+        // Normalizers may build a new object or array each time; compare content to avoid a write loop.
+        if (normalized !== value && serialized !== JSON.stringify(value)) {
             state.value = normalized;
             return;
         }
         try {
-            window[storage].setItem(key, JSON.stringify(normalized));
+            window[storage].setItem(key, serialized);
         } catch {
             // Storage can be unavailable or full.
         }
