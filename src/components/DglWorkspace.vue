@@ -9,6 +9,7 @@ import { createStoredRef } from "../lib/settings";
 import type { DglJob, DglSource, MediaFile, MediaOutput, ModelFile } from "../lib/types";
 import AutosizeTextarea from "./AutosizeTextarea.vue";
 import ChevronIcon from "./ChevronIcon.vue";
+import DglFileTree from "./DglFileTree.vue";
 import DglEditor from "./DglEditor.vue";
 import DglNumberField from "./DglNumberField.vue";
 import DglListField from "./DglListField.vue";
@@ -71,6 +72,19 @@ const sectionOpen = createStoredRef("sdcpp-webui-dgl-sections", { scripts: true,
     const state = value as { scripts?: unknown; templates?: unknown } | null;
     return { scripts: state?.scripts !== false, templates: state?.templates !== false };
 });
+const sidebarWidthLimits = { min: 200, max: 520 };
+const sidebar = createStoredRef("sdcpp-webui-dgl-sidebar", { collapsed: false, width: 280 }, (value: unknown) => {
+    const state = value as { collapsed?: unknown; width?: unknown } | null;
+    const width = Number(state?.width);
+    return {
+        collapsed: state?.collapsed === true,
+        width: Number.isFinite(width) ? Math.min(sidebarWidthLimits.max, Math.max(sidebarWidthLimits.min, Math.round(width))) : 280,
+    };
+});
+const openFolderList = createStoredRef<string[]>("sdcpp-webui-dgl-folders", [], (value: unknown) =>
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
+const openFolders = computed(() => new Set(openFolderList.value));
+const sidebarResizing = ref(false);
 const scriptsExpanded = computed(() => sectionOpen.value.scripts || !!searchTerm.value);
 const templatesExpanded = computed(() => sectionOpen.value.templates || !!searchTerm.value);
 const uploadPreviews = ref(new Map<string, string>());
@@ -274,9 +288,48 @@ function numberHint(input: DglFormInput): string {
     return input.type === "integer" || input.type === "number" ? describeDglNumberRules(input.type, input.rules) : "";
 }
 
-function fileLabel(path: string): { folder: string; name: string } {
-    const slash = path.lastIndexOf("/") + 1;
-    return { folder: path.slice(0, slash), name: path.slice(slash) };
+function setSidebarCollapsed(collapsed: boolean): void {
+    sidebar.value = { ...sidebar.value, collapsed };
+}
+
+function toggleFolder(key: string): void {
+    const list = openFolderList.value;
+    openFolderList.value = list.includes(key) ? list.filter((item) => item !== key) : [...list, key];
+}
+
+function revealFolder(scope: string, id: string): void {
+    const slash = id.lastIndexOf("/");
+    const key = scope + ":" + id.slice(0, slash);
+    if (slash >= 0 && !openFolderList.value.includes(key)) openFolderList.value = [...openFolderList.value, key];
+}
+
+function startSidebarResize(event: PointerEvent): void {
+    const handle = event.currentTarget as HTMLElement;
+    const startX = event.clientX;
+    const startWidth = sidebar.value.width;
+    handle.setPointerCapture(event.pointerId);
+    sidebarResizing.value = true;
+    const move = (moved: PointerEvent) => {
+        const width = Math.min(sidebarWidthLimits.max, Math.max(sidebarWidthLimits.min, startWidth + moved.clientX - startX));
+        sidebar.value = { ...sidebar.value, width: Math.round(width) };
+    };
+    const stop = () => {
+        sidebarResizing.value = false;
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", stop);
+        handle.removeEventListener("pointercancel", stop);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", stop);
+    handle.addEventListener("pointercancel", stop);
+}
+
+function resizeSidebarByKey(event: KeyboardEvent): void {
+    const step = event.key === "ArrowLeft" ? -16 : event.key === "ArrowRight" ? 16 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const width = Math.min(sidebarWidthLimits.max, Math.max(sidebarWidthLimits.min, sidebar.value.width + step));
+    sidebar.value = { ...sidebar.value, width };
 }
 
 function uploadedFile(input: DglFormInput): File | undefined {
@@ -607,6 +660,11 @@ function modelOptions(input: DglFormInput, current = String(fieldValue(input as 
     return options;
 }
 
+watch(opened, (current) => {
+    if (current.kind === "template") revealFolder("templates", current.id);
+    else if (current.kind === "script") revealFolder("scripts", current.id);
+}, { immediate: true });
+
 watch([hasMediaInputs, mediaAllowed, () => props.serverAuthRevision], ([needed, allowed]) => {
     if (!needed || !allowed) return;
     mediaFilesError.value = "";
@@ -623,63 +681,73 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
 </script>
 
 <template>
-    <main class="dgl-workspace" aria-label="DGL workspace" @dragover="onFileDragover" @drop="onFileDrop">
-        <aside class="panel dgl-files" aria-label="Scripts and templates">
-            <div class="dgl-files__head">
-                <div class="dgl-heading">
-                    <h1>DGL scripts</h1>
-                    <div class="dgl-heading__actions">
-                        <button class="btn-ghost dgl-icon-btn" type="button" :disabled="busy" title="Reload the script list" aria-label="Reload the script list" @click="refreshFiles()">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-                                <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" /><path d="M21 3v5h-5" />
-                            </svg>
-                        </button>
-                        <button class="btn-secondary dgl-btn-sm" type="button" :disabled="busy" @click="newScript">New</button>
+    <main class="dgl-workspace" :class="{ 'dgl-workspace--resizing': sidebarResizing }" :style="{ '--dgl-sidebar-width': sidebar.collapsed ? '48px' : sidebar.width + 'px' }" aria-label="DGL workspace" @dragover="onFileDragover" @drop="onFileDrop">
+        <aside class="panel dgl-files" :class="{ 'dgl-files--collapsed': sidebar.collapsed }" aria-label="Scripts and templates">
+            <div v-if="sidebar.collapsed" class="dgl-rail">
+                <button class="btn-ghost dgl-icon-btn" type="button" title="Show scripts" aria-label="Show scripts" :aria-expanded="false" @click="setSidebarCollapsed(false)">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                        <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /><path d="m13 10 2 2-2 2" />
+                    </svg>
+                </button>
+                <button class="btn-ghost dgl-icon-btn" type="button" :disabled="busy" title="New script" aria-label="New script" @click="newScript">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false">
+                        <path d="M12 5v14" /><path d="M5 12h14" />
+                    </svg>
+                </button>
+            </div>
+            <template v-else>
+                <div class="dgl-files__head">
+                    <div class="dgl-heading">
+                        <h1>DGL scripts</h1>
+                        <div class="dgl-heading__actions">
+                            <button class="btn-ghost dgl-icon-btn" type="button" :disabled="busy" title="Reload the script list" aria-label="Reload the script list" @click="refreshFiles()">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                    <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" /><path d="M21 3v5h-5" />
+                                </svg>
+                            </button>
+                            <button class="btn-secondary dgl-btn-sm" type="button" :disabled="busy" @click="newScript">New</button>
+                            <button class="btn-ghost dgl-icon-btn" type="button" title="Hide scripts" aria-label="Hide scripts" :aria-expanded="true" @click="setSidebarCollapsed(true)">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                    <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /><path d="m15 10-2 2 2 2" />
+                                </svg>
+                            </button>
+                        </div>
                     </div>
+                    <code class="dgl-directory" :title="directory">{{ directory }}</code>
+                    <input v-if="files.length || templates.length" v-model="fileSearch" class="dgl-file-search" type="search"
+                        placeholder="Search scripts and templates" aria-label="Search scripts and templates" @keydown.esc="fileSearch = ''" />
                 </div>
-                <code class="dgl-directory" :title="directory">{{ directory }}</code>
-                <input v-if="files.length || templates.length" v-model="fileSearch" class="dgl-file-search" type="search"
-                    placeholder="Search scripts and templates" aria-label="Search scripts and templates" @keydown.esc="fileSearch = ''" />
-            </div>
-            <div class="dgl-files__lists">
-                <section class="dgl-file-group">
-                    <button class="dgl-file-group__toggle" type="button" :aria-expanded="scriptsExpanded" @click="sectionOpen.scripts = !sectionOpen.scripts">
-                        <ChevronIcon class="dgl-file-group__chevron" />
-                        <h2>My scripts</h2>
-                        <span class="dgl-file-group__count">{{ searchTerm ? visibleFiles.length + ' / ' : '' }}{{ files.length }}</span>
-                    </button>
-                    <template v-if="scriptsExpanded">
-                        <ul v-if="visibleFiles.length">
-                            <li v-for="file in visibleFiles" :key="file">
-                                <button class="dgl-file" type="button" :title="file" :aria-current="openedName === file ? 'true' : undefined" :disabled="busy" @click="openScript(file)">
-                                    <span v-if="fileLabel(file).folder" class="dgl-file__folder">{{ fileLabel(file).folder }}</span>
-                                    <span class="dgl-file__name">{{ fileLabel(file).name }}</span>
-                                </button>
-                            </li>
-                        </ul>
-                        <p v-else-if="!busy && !fileError" class="dgl-files__empty">{{ files.length ? 'No matching scripts.' : 'No saved scripts.' }}</p>
-                    </template>
-                </section>
-                <section v-if="templates.length || templateError" class="dgl-file-group">
-                    <button class="dgl-file-group__toggle" type="button" :aria-expanded="templatesExpanded" @click="sectionOpen.templates = !sectionOpen.templates">
-                        <ChevronIcon class="dgl-file-group__chevron" />
-                        <h2>Templates</h2>
-                        <span class="dgl-file-group__count">{{ searchTerm ? visibleTemplates.length + ' / ' : '' }}{{ templates.length }}</span>
-                    </button>
-                    <template v-if="templatesExpanded">
-                        <p v-if="templateError" class="status-message status-message--error" role="alert">{{ templateError }}</p>
-                        <ul v-else-if="visibleTemplates.length">
-                            <li v-for="id in visibleTemplates" :key="id">
-                                <button class="dgl-file" type="button" :title="id" :aria-current="openedTemplate === id ? 'true' : undefined" :disabled="busy" @click="openTemplate(id)">
-                                    <span v-if="fileLabel(id).folder" class="dgl-file__folder">{{ fileLabel(id).folder }}</span>
-                                    <span class="dgl-file__name">{{ fileLabel(id).name }}</span>
-                                </button>
-                            </li>
-                        </ul>
-                        <p v-else class="dgl-files__empty">No matching templates.</p>
-                    </template>
-                </section>
-            </div>
+                <div class="dgl-files__lists">
+                    <section class="dgl-file-group">
+                        <button class="dgl-file-group__toggle" type="button" :aria-expanded="scriptsExpanded" @click="sectionOpen = { ...sectionOpen, scripts: !sectionOpen.scripts }">
+                            <ChevronIcon class="dgl-file-group__chevron" />
+                            <h2>My scripts</h2>
+                            <span class="dgl-file-group__count">{{ searchTerm ? visibleFiles.length + ' / ' : '' }}{{ files.length }}</span>
+                        </button>
+                        <template v-if="scriptsExpanded">
+                            <DglFileTree v-if="visibleFiles.length" :items="visibleFiles" :current="openedName" :open-folders="openFolders" scope="scripts"
+                                :expand-all="!!searchTerm" :disabled="busy" @open="openScript" @toggle-folder="toggleFolder" />
+                            <p v-else-if="!busy && !fileError" class="dgl-files__empty">{{ files.length ? 'No matching scripts.' : 'No saved scripts.' }}</p>
+                        </template>
+                    </section>
+                    <section v-if="templates.length || templateError" class="dgl-file-group">
+                        <button class="dgl-file-group__toggle" type="button" :aria-expanded="templatesExpanded" @click="sectionOpen = { ...sectionOpen, templates: !sectionOpen.templates }">
+                            <ChevronIcon class="dgl-file-group__chevron" />
+                            <h2>Templates</h2>
+                            <span class="dgl-file-group__count">{{ searchTerm ? visibleTemplates.length + ' / ' : '' }}{{ templates.length }}</span>
+                        </button>
+                        <template v-if="templatesExpanded">
+                            <p v-if="templateError" class="status-message status-message--error" role="alert">{{ templateError }}</p>
+                            <DglFileTree v-else-if="visibleTemplates.length" :items="visibleTemplates" :current="openedTemplate" :open-folders="openFolders" scope="templates"
+                                :expand-all="!!searchTerm" :disabled="busy" @open="openTemplate" @toggle-folder="toggleFolder" />
+                            <p v-else class="dgl-files__empty">No matching templates.</p>
+                        </template>
+                    </section>
+                </div>
+                <div class="dgl-files__resize" role="separator" aria-orientation="vertical" aria-label="Resize the script list" tabindex="0"
+                    :aria-valuenow="sidebar.width" :aria-valuemin="sidebarWidthLimits.min" :aria-valuemax="sidebarWidthLimits.max"
+                    @pointerdown.prevent="startSidebarResize" @keydown="resizeSidebarByKey" @dblclick="sidebar = { ...sidebar, width: 280 }"></div>
+            </template>
         </aside>
 
         <section class="panel dgl-editor" aria-label="DGL script" @keydown="editKeydown">
@@ -861,7 +929,7 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
 <style scoped>
 .dgl-workspace {
     display: grid;
-    grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
+    grid-template-columns: var(--dgl-sidebar-width, 280px) minmax(0, 1fr);
     align-items: start;
     gap: 16px;
     margin: 22px 0 0;
@@ -877,8 +945,33 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
     flex-direction: column;
     height: calc(100dvh - 110px);
     min-height: 320px;
-    overflow: hidden;
+    overflow: visible;
 }
+.dgl-workspace--resizing { cursor: col-resize; user-select: none; }
+.dgl-files--collapsed { align-items: center; }
+.dgl-rail { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0; }
+.dgl-files__resize {
+    position: absolute;
+    top: 0;
+    right: -9px;
+    bottom: 0;
+    width: 10px;
+    cursor: col-resize;
+    touch-action: none;
+}
+.dgl-files__resize::after {
+    content: "";
+    position: absolute;
+    top: 12px;
+    bottom: 12px;
+    left: 4px;
+    width: 2px;
+    border-radius: 2px;
+    background: transparent;
+    transition: background 120ms ease;
+}
+.dgl-files__resize:hover::after, .dgl-files__resize:focus-visible::after, .dgl-workspace--resizing .dgl-files__resize::after { background: var(--focus-border); }
+.dgl-files__resize:focus-visible { outline: none; }
 .dgl-files__head { flex: none; padding: 16px 12px 10px; border-bottom: 1px solid var(--border); }
 .dgl-files__lists { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 6px 12px; }
 .dgl-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -917,24 +1010,6 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
 .dgl-file-group__chevron { flex: none; transform: rotate(-90deg); transition: transform 120ms ease; }
 .dgl-file-group__toggle[aria-expanded="true"] .dgl-file-group__chevron { transform: none; }
 .dgl-file-group__count { font-size: 11px; font-variant-numeric: tabular-nums; }
-.dgl-files ul { padding: 0; margin: 0; list-style: none; }
-.dgl-file {
-    display: flex;
-    width: 100%;
-    min-width: 0;
-    padding: 6px 8px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    font-size: 13px;
-    line-height: 18px;
-    text-align: left;
-    white-space: nowrap;
-}
-.dgl-file__folder { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
-.dgl-file__name { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }
-.dgl-file:hover { background: var(--panel-subtle); }
-.dgl-file[aria-current] { background: var(--select-option-selected-bg); font-weight: 600; }
 .dgl-files__empty { margin: 4px 8px; color: var(--muted); }
 
 .dgl-editor { padding: 0 20px 20px; }
@@ -1068,5 +1143,8 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
 @media (max-width: 760px) {
     .dgl-workspace { grid-template-columns: minmax(0, 1fr); }
     .dgl-files { position: static; height: auto; min-height: 0; max-height: 320px; }
+    .dgl-files__resize { display: none; }
+    .dgl-rail { flex-direction: row; padding: 6px 8px; }
+    .dgl-files--collapsed { align-items: flex-start; }
 }
 </style>
