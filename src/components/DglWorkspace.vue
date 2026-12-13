@@ -51,7 +51,8 @@ const resultDialog = ref<HTMLDialogElement>();
 const resultDialogOpen = ref(false);
 const editor = ref<InstanceType<typeof DglEditor>>();
 const documentRevision = ref(0);
-const view = ref<DglSession["view"]>(restored?.view ?? "script");
+const preferredView = createStoredRef<DglSession["view"]>("sdcpp-webui-dgl-view", "form", (value: unknown) => value === "script" ? "script" : "form");
+const view = ref<DglSession["view"]>(restored?.view ?? preferredView.value);
 const formValues = ref(new Map<string, DglFormValue>(restored?.formValues));
 type DglRunOutput = DglFormOutput & { before?: { file?: File; path?: string; label: string } };
 const submittedRun = ref<{ revision: number; source: string; outputs?: DglRunOutput[] }>();
@@ -217,8 +218,13 @@ function setDocument(id: string, text: string, kind: DglDocumentKind, replaceEdi
     if (replaceEditor) {
         documentRevision.value += 1;
         formValues.value.clear();
-        view.value = form.value ? "form" : "script";
+        view.value = preferredView.value;
     }
+}
+
+function setView(next: DglSession["view"]): void {
+    view.value = next;
+    preferredView.value = next;
 }
 
 function setField(input: DglFormInput, value: DglFormValue): void {
@@ -683,8 +689,8 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                     <span v-if="openedTemplate" class="dgl-badge">Template</span>
                     <span v-if="modified || opened.kind === 'draft'" class="dgl-dirty" role="img" aria-label="Unsaved changes" title="Unsaved changes"></span>
                     <div v-if="form" class="segmented dgl-view-switch" role="group" aria-label="Script view">
-                        <button type="button" :aria-pressed="showForm" @click="view = 'form'">Form</button>
-                        <button type="button" :aria-pressed="!showForm" @click="view = 'script'">Script</button>
+                        <button type="button" :aria-pressed="showForm" @click="setView('form')">Form</button>
+                        <button type="button" :aria-pressed="!showForm" @click="setView('script')">Script</button>
                     </div>
                 </div>
                 <div class="dgl-toolbar__actions">
