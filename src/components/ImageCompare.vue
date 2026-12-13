@@ -53,7 +53,8 @@ function moveDrag(event: PointerEvent): void {
     </div>
 </template>
 
-<style scoped>
+<style>
+/* Global so the imperative video comparison player can share the divider. */
 .image-compare {
     --compare-gutter: 24px;
     --compare-hit-width: 36px;
@@ -65,7 +66,7 @@ function moveDrag(event: PointerEvent): void {
 .image-compare__images,
 .image-compare__expand { position: absolute; inset: 0; border-radius: inherit; }
 .image-compare__images { overflow: hidden; pointer-events: none; }
-.image-compare__images img { position: absolute; inset: 0; user-select: none; }
+.image-compare__images :is(img, video) { position: absolute; inset: 0; user-select: none; }
 .image-compare__before { visibility: hidden; }
 .image-compare--ready .image-compare__before { visibility: visible; clip-path: inset(0 calc(100% - var(--image-split)) 0 0); }
 .image-compare--ready .image-compare__result { clip-path: inset(0 0 0 var(--image-split)); }

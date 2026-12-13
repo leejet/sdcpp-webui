@@ -8,7 +8,7 @@ import type { DglJob, DglMedia, DglOutput, DglSource } from "../lib/types";
 const props = defineProps<{
     result: NonNullable<DglJob["result"]>;
     fields?: DglFormOutput[];
-    files?: Record<string, { url: string; kind: DglMediaKind; compareUrl?: string; compareLabel?: string } | undefined>;
+    files?: Record<string, { url: string; kind: DglMediaKind; compareUrl?: string; compareKind?: DglMediaKind; compareLabel?: string } | undefined>;
     // Resolves a returned path, such as from media::save, to a viewable image or video.
     savedMediaUrl?: (path: string) => string | undefined;
 }>();
@@ -83,7 +83,7 @@ function mediaUrl(media: DglMedia): string {
         <h3>{{ label }}</h3>
         <template v-if="path !== undefined">
             <DglMediaFile v-if="files?.[name]" :url="files[name]!.url" :kind="files[name]!.kind" :label="label" :path="path"
-                :compare-url="files[name]!.compareUrl" :compare-label="files[name]!.compareLabel"
+                :compare-url="files[name]!.compareUrl" :compare-kind="files[name]!.compareKind" :compare-label="files[name]!.compareLabel"
                 @expand-image="(src, alt) => emit('expand-image', src, alt)" />
             <p v-else-if="hasDglNumberSpecifier(path)" class="dgl-result__shape">Return <code>{{ name }}</code> from <code>main</code> to preview the numbered file.</p>
             <p v-else class="dgl-result__shape">Saved to <code>{{ path }}</code></p>

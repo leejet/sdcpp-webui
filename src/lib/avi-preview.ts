@@ -239,6 +239,31 @@ function frameImage(frame: DataView<ArrayBuffer>, bitmap?: DataView<ArrayBuffer>
     return new Blob([header, data], { type: "image/bmp" });
 }
 
+export type AviMovie = {
+    fps: number;
+    frameCount: number;
+    frame(index: number): Promise<Blob>;
+    audio?: () => Promise<Blob>;
+};
+
+export async function openAviMovie(url: string, signal: AbortSignal, preflight?: Response): Promise<AviMovie> {
+    const response = preflight ?? await fetchServerMedia(url, { method: "HEAD", signal });
+    const size = Number(response.headers.get("Content-Length"));
+    if (!response.ok || !Number.isSafeInteger(size) || size < 12) throw new Error("Cannot open AVI");
+    const reader = new AviReader(url, size, signal);
+    const movie = await readMovie(reader);
+    const audio = movie.audio;
+    return {
+        fps: movie.fps,
+        frameCount: movie.frames.length,
+        async frame(index) {
+            const frame = movie.frames[index];
+            return frameImage(await reader.read(frame.offset, frame.size), movie.bitmap);
+        },
+        audio: audio && (() => readWave(reader, audio)),
+    };
+}
+
 export function createAviPreview(card: HTMLElement, url: string, path: string, unavailable: () => void,
                                  options: { initialFrame?: number; onExpand?: (frame: number) => void } = {}) {
     const document = card.ownerDocument;
@@ -257,8 +282,7 @@ export function createAviPreview(card: HTMLElement, url: string, path: string, u
     const { toggle, seek, enablePlay, setPlaying, setDuration, setPosition } = controls;
 
     const abort = new AbortController();
-    let reader: AviReader | undefined;
-    let movie: Movie | undefined;
+    let movie: AviMovie | undefined;
     let audio: HTMLAudioElement | undefined;
     let audioUrl = "";
     let imageUrl = "";
@@ -301,17 +325,16 @@ export function createAviPreview(card: HTMLElement, url: string, path: string, u
 
     async function showFrame(index: number): Promise<void> {
         requested = index;
-        if (!reader || !movie || drawing) return;
+        if (!movie || drawing) return;
         drawing = true;
         try {
             while (requested !== shown && !abort.signal.aborted) {
                 const next = requested;
-                const frame = movie.frames[next];
-                const bytes = await reader.read(frame.offset, frame.size);
+                const frame = await movie.frame(next);
                 if (abort.signal.aborted) break;
                 if (requested !== next) continue;
                 if (imageUrl) URL.revokeObjectURL(imageUrl);
-                imageUrl = URL.createObjectURL(frameImage(bytes, movie.bitmap));
+                imageUrl = URL.createObjectURL(frame);
                 image.src = imageUrl;
                 shown = next;
             }
@@ -329,10 +352,10 @@ export function createAviPreview(card: HTMLElement, url: string, path: string, u
             elapsed = audio.currentTime;
             clock = now - elapsed * 1000;
         }
-        const frame = Math.min(movie.frames.length - 1, Math.floor(elapsed * movie.fps));
+        const frame = Math.min(movie.frameCount - 1, Math.floor(elapsed * movie.fps));
         setPosition(frame);
         void showFrame(frame);
-        if (elapsed * movie.fps < movie.frames.length) timer = requestAnimationFrame(tick);
+        if (elapsed * movie.fps < movie.frameCount) timer = requestAnimationFrame(tick);
         else stop();
     }
 
@@ -367,17 +390,13 @@ export function createAviPreview(card: HTMLElement, url: string, path: string, u
 
     async function load(preflight?: Response): Promise<void> {
         try {
-            const response = preflight ?? await fetchServerMedia(url, { method: "HEAD", signal: abort.signal });
-            const size = Number(response.headers.get("Content-Length"));
-            if (!response.ok || !Number.isSafeInteger(size) || size < 12) throw new Error("Cannot open AVI");
-            reader = new AviReader(url, size, abort.signal);
-            movie = await readMovie(reader);
+            movie = await openAviMovie(url, abort.signal, preflight);
             if (abort.signal.aborted) return;
-            const frame = Math.min(Math.max(0, options.initialFrame ?? 0), movie.frames.length - 1);
+            const frame = Math.min(Math.max(0, options.initialFrame ?? 0), movie.frameCount - 1);
             await showFrame(frame);
             if (abort.signal.aborted) return;
             if (movie.audio) {
-                const wave = await readWave(reader, movie.audio).catch(() => undefined);
+                const wave = await movie.audio().catch(() => undefined);
                 if (abort.signal.aborted) return;
                 if (wave) {
                     audioUrl = URL.createObjectURL(wave);
@@ -388,7 +407,7 @@ export function createAviPreview(card: HTMLElement, url: string, path: string, u
                     controls.addAudio(audio);
                 }
             }
-            setDuration(movie.frames.length - 1, movie.fps, movie.frames.length / movie.fps);
+            setDuration(movie.frameCount - 1, movie.fps, movie.frameCount / movie.fps);
             seekTo(frame);
             if (image.complete && image.naturalWidth) enablePlay();
             else image.addEventListener("load", enablePlay, { once: true, signal: abort.signal });

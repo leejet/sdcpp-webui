@@ -164,8 +164,9 @@ const savedPaths = computed(() => {
 const resultFields = computed(() => currentRun.value?.outputs?.map((output) =>
     output.binding === "file" ? { ...output, path: savedPaths.value[output.path] ?? output.path } : output));
 const outputFiles = computed(() => {
-    const files: Record<string, { url: string; kind: DglMediaKind; compareUrl?: string; compareLabel?: string }> = {};
+    const files: Record<string, { url: string; kind: DglMediaKind; compareUrl?: string; compareKind?: DglMediaKind; compareLabel?: string }> = {};
     if (!mediaAllowed.value) return files;
+    const visual = (kind: DglMediaKind) => kind === "avi" ? "video" : kind;
     for (const output of currentRun.value?.outputs ?? []) {
         if (output.binding !== "file") continue;
         const path = savedPaths.value[output.path] ?? (hasDglNumberSpecifier(output.path) ? undefined : output.path);
@@ -173,16 +174,27 @@ const outputFiles = computed(() => {
         if (!file) continue;
         const before = output.before;
         let compareUrl: string | undefined;
+        let compareKind: DglMediaKind | undefined;
         if (before?.file) {
             compareUrl = runFileUrls.get(before.file);
+            compareKind = runFileKind(before.file);
         } else if (before?.path) {
             const source = parseDglMediaPath(before.path, mediaOutput.value);
-            if (source?.kind === "image") compareUrl = mediaViewUrl(source.root, source.path, source.root === "output" ? outputRevision.value : 0);
+            if (source && (source.kind === "image" || source.kind === "video" || source.kind === "avi")) {
+                compareUrl = mediaViewUrl(source.root, source.path, source.root === "output" ? outputRevision.value : 0);
+                compareKind = source.kind;
+            }
         }
-        files[output.name] = { url: mediaViewUrl(file.root, file.path, outputRevision.value), kind: file.kind, compareUrl, compareLabel: before?.label };
+        if (!compareKind || file.kind === "audio" || visual(compareKind) !== visual(file.kind)) compareUrl = compareKind = undefined;
+        files[output.name] = { url: mediaViewUrl(file.root, file.path, outputRevision.value), kind: file.kind, compareUrl, compareKind, compareLabel: before?.label };
     }
     return files;
 });
+// The AVI preview reads byte ranges from the server, so local AVI files cannot be compared.
+function runFileKind(file: File): DglMediaKind | undefined {
+    if (file.type.startsWith("image/")) return "image";
+    if (file.type.startsWith("video/") && file.type !== "video/x-msvideo" && file.type !== "video/avi") return "video";
+}
 function savedMediaUrl(path: string): string | undefined {
     if (!mediaAllowed.value) return;
     const file = parseDglMediaPath(path, mediaOutput.value);
@@ -560,7 +572,7 @@ async function runScript(): Promise<void> {
                 const { input, value } = submitted(output.compare);
                 const label = input?.label ?? output.compare;
                 if (value instanceof File) {
-                    if (value.type.startsWith("image/") && !runFileUrls.has(value)) runFileUrls.set(value, URL.createObjectURL(value));
+                    if (runFileKind(value) && !runFileUrls.has(value)) runFileUrls.set(value, URL.createObjectURL(value));
                     result.before = { file: value, label };
                 } else {
                     const beforePath = typeof value === "string" ? value : Array.isArray(value) ? value[0] : readDglStringVariable(script, output.compare);
