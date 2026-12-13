@@ -115,8 +115,8 @@ function listItems(literal: string): unknown[] {
     const inner = literal.slice(1, -1).trim().replace(/,$/, "").trim();
     if (!inner) return [];
     if (inner.startsWith('"')) return JSON.parse("[" + inner + "]") as unknown[];
-    // DGL number literals allow forms JSON rejects, such as +1.0 and 01.
-    return inner.split(",").map((item) => Number(item.trim()));
+    // Keep number tokens as text: JSON rejects forms such as +1.0, and Number() rounds large integers.
+    return inner.split(",").map((item) => item.trim());
 }
 
 function pathListInput(field: DglVariableField, type: DglListInput["type"], options: Record<string, unknown>, literal: string): DglListInput {
@@ -124,7 +124,7 @@ function pathListInput(field: DglVariableField, type: DglListInput["type"], opti
     const max = countOption(options, "max");
     if (max !== undefined && max < min) throw new Error('"max" must not be less than "min".');
     const defaultValue = listItems(literal);
-    if (defaultValue.some((item) => typeof item !== "string")) throw new Error(`The default list for "${field.name}" must contain quoted paths.`);
+    if (defaultValue.length && !literal.includes('"')) throw new Error(`The default list for "${field.name}" must contain quoted paths.`);
     if (defaultValue.length < min || (max !== undefined && defaultValue.length > max)) {
         throw new Error(`The default list for "${field.name}" must have ${describeCount(min, max)}.`);
     }
@@ -136,7 +136,7 @@ function pathListInput(field: DglVariableField, type: DglListInput["type"], opti
 
 function numberListInput(field: DglVariableField, type: DglNumberType, options: Record<string, unknown>, literal: string): DglNumberListInput {
     const rules = readDglNumberRules(options, type);
-    const defaultValue = listItems(literal).map((item) => typeof item === "number" ? String(item) : "");
+    const defaultValue = literal.includes('"') ? [""] : listItems(literal).map((item) => normalizeDglNumber(type, String(item)) ?? "");
     if (defaultValue.some((item) => normalizeDglNumber(type, item) === undefined)) {
         throw new Error(`The default list for "${field.name}" must contain ${type === "integer" ? "integers" : "numbers"}.`);
     }

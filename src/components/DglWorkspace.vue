@@ -232,7 +232,8 @@ function setDocument(id: string, text: string, kind: DglDocumentKind, replaceEdi
     if (replaceEditor) {
         documentRevision.value += 1;
         formValues.value.clear();
-        view.value = preferredView.value;
+        // A script without a form opens in Script view, so adding its first annotation does not hide the editor.
+        view.value = form.value ? preferredView.value : "script";
     }
 }
 
