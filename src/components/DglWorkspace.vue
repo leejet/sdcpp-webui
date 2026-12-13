@@ -720,7 +720,7 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                         <h3 class="panel-title">Models</h3>
                         <p v-if="modelFilesError" class="status-message status-message--error">{{ modelFilesError }}</p>
                         <div class="dgl-models">
-                            <div v-for="input in modelInputs" :key="dglInputKey(input)" class="field">
+                            <div v-for="input in modelInputs" :key="dglInputKey(input)" class="field" :class="{ 'dgl-models__list': isDglListInput(input) }">
                                 <label :for="'dgl-input-' + input.name">{{ input.label }}</label>
                                 <DglListField v-if="isDglListInput(input)" :id="'dgl-input-' + input.name" :input="input" :items="listValue(input)"
                                     :pair="listPair(input)" :values="listPair(input) && listValue(listPair(input)!)" :options="listOptions(input)"
@@ -982,6 +982,7 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
 .dgl-params--models:not(:last-child) { padding-bottom: 18px; border-bottom: 1px solid var(--border); }
 .dgl-params--models + .dgl-params { padding-top: 0; border-top: 0; }
 .dgl-models { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px 12px; }
+.dgl-models__list { grid-column: 1 / -1; }
 .dgl-params .panel-title { font-size: 11px; }
 .dgl-params__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 12px; align-items: start; }
 .dgl-param { gap: 6px; min-width: 0; }
