@@ -292,6 +292,20 @@ function setSidebarCollapsed(collapsed: boolean): void {
     sidebar.value = { ...sidebar.value, collapsed };
 }
 
+function folderKeys(scope: string, items: string[]): string[] {
+    const keys = new Set<string>();
+    for (const item of items) {
+        const slash = item.lastIndexOf("/");
+        if (slash >= 0) keys.add(scope + ":" + item.slice(0, slash));
+    }
+    return [...keys];
+}
+
+function setAllExpanded(expanded: boolean): void {
+    sectionOpen.value = { scripts: expanded, templates: expanded };
+    openFolderList.value = expanded ? [...folderKeys("scripts", files.value), ...folderKeys("templates", templates.value)] : [];
+}
+
 function toggleFolder(key: string): void {
     const list = openFolderList.value;
     openFolderList.value = list.includes(key) ? list.filter((item) => item !== key) : [...list, key];
@@ -714,8 +728,20 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                         </div>
                     </div>
                     <code class="dgl-directory" :title="directory">{{ directory }}</code>
-                    <input v-if="files.length || templates.length" v-model="fileSearch" class="dgl-file-search" type="search"
-                        placeholder="Search scripts and templates" aria-label="Search scripts and templates" @keydown.esc="fileSearch = ''" />
+                    <div v-if="files.length || templates.length" class="dgl-file-tools">
+                        <input v-model="fileSearch" class="dgl-file-search" type="search"
+                            placeholder="Search scripts and templates" aria-label="Search scripts and templates" @keydown.esc="fileSearch = ''" />
+                        <button class="btn-ghost dgl-icon-btn" type="button" title="Expand all" aria-label="Expand all" @click="setAllExpanded(true)">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                <path d="m7 15 5 5 5-5" /><path d="m7 9 5-5 5 5" />
+                            </svg>
+                        </button>
+                        <button class="btn-ghost dgl-icon-btn" type="button" title="Collapse all" aria-label="Collapse all" @click="setAllExpanded(false)">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                <path d="m7 20 5-5 5 5" /><path d="m7 4 5 5 5-5" />
+                            </svg>
+                        </button>
+                    </div>
                 </div>
                 <div class="dgl-files__lists">
                     <section class="dgl-file-group">
@@ -979,7 +1005,11 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
 .dgl-icon-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; }
 .dgl-heading__actions { display: flex; gap: 6px; }
 .dgl-directory { display: block; margin: 4px 0 10px; overflow: hidden; font-size: 11px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.dgl-file-tools { display: flex; align-items: center; gap: 2px; }
+.dgl-file-tools .dgl-icon-btn { flex: none; }
 .dgl-file-search {
+    flex: 1;
+    min-width: 0;
     width: 100%;
     padding: 7px 12px;
     border: 1px solid var(--border);
