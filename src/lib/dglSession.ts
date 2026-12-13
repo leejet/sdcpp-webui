@@ -10,7 +10,7 @@ export interface DglSession {
     source: string;
     cleanSource?: string;
     view: "form" | "script";
-    formValues: [string, string | boolean][];
+    formValues: [string, string | boolean | string[]][];
 }
 
 export function dglSessionKey(key: "open" | "workspace"): string {
@@ -28,6 +28,7 @@ export function normalizeDglSession(value: unknown): DglSession | null {
         (session.view !== "form" && session.view !== "script") ||
         !Array.isArray(session.formValues) ||
         !session.formValues.every((entry) => Array.isArray(entry) && entry.length === 2 &&
-            typeof entry[0] === "string" && (typeof entry[1] === "string" || typeof entry[1] === "boolean"))) return null;
+            typeof entry[0] === "string" && (typeof entry[1] === "string" || typeof entry[1] === "boolean" ||
+                (Array.isArray(entry[1]) && entry[1].every((item: unknown) => typeof item === "string"))))) return null;
     return session as DglSession;
 }

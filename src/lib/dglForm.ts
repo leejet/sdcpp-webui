@@ -20,12 +20,14 @@ type DglVariableField = DglFormField & {
 
 export type DglNumberInput = DglVariableField & {
     type: DglNumberType;
+    list?: false;
     defaultValue: string;
     rules: DglNumberRules;
 };
 
 export type DglModelInput = DglVariableField & {
     type: "model";
+    list?: false;
     defaultValue: string;
     categories?: string[];
 };
@@ -38,10 +40,30 @@ export type DglChoiceInput = DglVariableField & {
 
 export type DglMediaInput = DglVariableField & {
     type: "image" | "video" | "audio";
+    list?: false;
     defaultValue: string;
 };
 
-type DglVariableInput = DglNumberInput | DglModelInput | DglChoiceInput | DglMediaInput | (DglVariableField & {
+/** A list of file paths. `pair` names a number list edited alongside it, one value per item. */
+export type DglListInput = DglVariableField & {
+    type: "image" | "video" | "audio" | "model";
+    list: true;
+    defaultValue: string[];
+    min: number;
+    max?: number;
+    categories?: string[];
+    pair?: string;
+};
+
+export type DglNumberListInput = DglVariableField & {
+    type: DglNumberType;
+    list: true;
+    defaultValue: string[];
+    rules: DglNumberRules;
+    itemDefault: string;
+};
+
+type DglVariableInput = DglNumberInput | DglModelInput | DglChoiceInput | DglMediaInput | DglListInput | DglNumberListInput | (DglVariableField & {
     type: DglTextInputType | "checkbox";
     defaultValue: string | boolean;
 });
@@ -61,10 +83,10 @@ export interface DglForm {
     outputs: DglFormOutput[];
 }
 
-export type DglFormValue = string | boolean | File;
+export type DglFormValue = string | boolean | string[] | File;
 
 const namePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const assignment = /^([ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*)("(?:[^"\\\r\n]|\\.)*"|true|false|[+-]?[ \t]*\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)([ \t]*[,;]?[ \t]*(?:(?:#|\/\/)[^\r\n]*)?\r?)$/;
+const assignment = /^([ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*)("(?:[^"\\\r\n]|\\.)*"|\[[ \t]*(?:"(?:[^"\\\r\n]|\\.)*"[ \t]*(?:,[ \t]*"(?:[^"\\\r\n]|\\.)*"[ \t]*)*,?[ \t]*)?\]|\[[ \t]*(?:[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[ \t]*(?:,[ \t]*[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[ \t]*)*,?[ \t]*)?\]|true|false|[+-]?[ \t]*\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)([ \t]*[,;]?[ \t]*(?:(?:#|\/\/)[^\r\n]*)?\r?)$/;
 
 function stringOption(options: Record<string, unknown>, key: string): string | undefined {
     const value = options[key];
@@ -80,6 +102,49 @@ function modelCategories(value: unknown): string[] | undefined {
         throw new Error('"category" must be a nonempty string or a nonempty list of strings.');
     }
     return list;
+}
+
+function countOption(options: Record<string, unknown>, key: string): number | undefined {
+    const value = options[key];
+    if (value === undefined) return;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new Error(`"${key}" must be a nonnegative integer.`);
+    return value;
+}
+
+function listItems(literal: string): unknown[] {
+    return JSON.parse(literal.replace(/,[ \t]*\]$/, "]")) as unknown[];
+}
+
+function pathListInput(field: DglVariableField, type: DglListInput["type"], options: Record<string, unknown>, literal: string): DglListInput {
+    const min = countOption(options, "min") ?? 0;
+    const max = countOption(options, "max");
+    if (max !== undefined && max < min) throw new Error('"max" must not be less than "min".');
+    const defaultValue = listItems(literal);
+    if (defaultValue.some((item) => typeof item !== "string")) throw new Error(`The default list for "${field.name}" must contain quoted paths.`);
+    if (defaultValue.length < min || (max !== undefined && defaultValue.length > max)) {
+        throw new Error(`The default list for "${field.name}" must have ${describeCount(min, max)}.`);
+    }
+    const pair = stringOption(options, "pair");
+    if (pair !== undefined && !namePattern.test(pair)) throw new Error('"pair" must name a number list input.');
+    const categories = type === "model" ? modelCategories(options.category) : undefined;
+    return { ...field, type, list: true, defaultValue: defaultValue as string[], min, max, categories, pair };
+}
+
+function numberListInput(field: DglVariableField, type: DglNumberType, options: Record<string, unknown>, literal: string): DglNumberListInput {
+    const rules = readDglNumberRules(options, type);
+    const defaultValue = listItems(literal).map((item) => typeof item === "number" ? String(item) : "");
+    if (defaultValue.some((item) => normalizeDglNumber(type, item) === undefined)) {
+        throw new Error(`The default list for "${field.name}" must contain ${type === "integer" ? "integers" : "numbers"}.`);
+    }
+    const raw = options.default;
+    const itemDefault = raw === undefined ? defaultValue[0] ?? rules.min ?? "0" : typeof raw === "number" ? String(raw) : "";
+    validateDglNumber(type, itemDefault, rules, `"default" for ${field.label}`);
+    return { ...field, type, list: true, defaultValue, rules, itemDefault };
+}
+
+function describeCount(min: number, max: number | undefined): string {
+    if (max === undefined) return `at least ${min} item${min === 1 ? "" : "s"}`;
+    return min === max ? `exactly ${min} item${min === 1 ? "" : "s"}` : `${min} to ${max} items`;
 }
 
 function fieldName(options: Record<string, unknown>): string {
@@ -106,6 +171,14 @@ function scalarInput(options: Record<string, unknown>, line: number, sourceLine:
     const label = stringOption(options, "label") ?? name;
     const field = { binding: "variable", name, label, line, prefix, suffix } as const;
     const type = options.type;
+    if (options.list !== undefined && typeof options.list !== "boolean") throw new Error('"list" must be true or false.');
+    if (options.list === true) {
+        if (type !== "image" && type !== "video" && type !== "audio" && type !== "model" && type !== "integer" && type !== "number") {
+            throw new Error('"list" is only allowed for image, video, audio, model, integer and number inputs.');
+        }
+        if (!literal.startsWith("[")) throw new Error(`The default assignment for "${name}" must be a list.`);
+        return type === "integer" || type === "number" ? numberListInput(field, type, options, literal) : pathListInput(field, type, options, literal);
+    }
     switch (type) {
         case "text":
         case "textarea":
@@ -128,6 +201,7 @@ function scalarInput(options: Record<string, unknown>, line: number, sourceLine:
         case "image":
         case "video":
         case "audio":
+            if (options.min !== undefined || options.max !== undefined) throw new Error('"min" and "max" are only allowed for list inputs.');
             if (literal.startsWith('"')) {
                 return { ...field, type, defaultValue: JSON.parse(literal) };
             }
@@ -163,7 +237,7 @@ function fileOutput(options: Record<string, unknown>, sourceLine: string | undef
     }
     const name = match[2];
     const compare = stringOption(options, "compare");
-    if (compare !== undefined && !namePattern.test(compare)) throw new Error('"compare" must name an input or variable.');
+    if (compare !== undefined && !namePattern.test(compare)) throw new Error('"compare" must name an input or variable; a list compares its first item.');
     const result = stringOption(options, "result");
     if (result !== undefined && !namePattern.test(result)) throw new Error('"result" must name a returned field.');
     return { binding: "file", name, label: stringOption(options, "label") ?? name, path: JSON.parse(match[3]), compare, result };
@@ -197,7 +271,24 @@ export function parseDglForm(source: string): DglForm | null {
             throw new Error(`Line ${line + 1} @${kind}: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
+    validatePairs(form);
     return form.inputs.length || form.outputs.length ? form : null;
+}
+
+function validatePairs(form: DglForm): void {
+    const paired = new Set<string>();
+    for (const input of form.inputs) {
+        if (!isDglListInput(input) || input.pair === undefined) continue;
+        const values = form.inputs.find((field) => field.name === input.pair);
+        if (!values || !isDglNumberListInput(values)) throw new Error(`Line ${input.line} @input: "pair" must name a number list input.`);
+        if (paired.has(values.name)) throw new Error(`Line ${values.line} @input: "${values.name}" is paired with more than one list.`);
+        if (values.defaultValue.length !== input.defaultValue.length) {
+            throw new Error(`Line ${values.line + 1}: "${values.name}" must have one value per item in "${input.name}".`);
+        }
+        paired.add(values.name);
+    }
+    const unpaired = form.inputs.find((input) => isDglNumberListInput(input) && !paired.has(input.name));
+    if (unpaired) throw new Error(`Line ${(unpaired as DglNumberListInput).line} @input: a number list must be named by another list's "pair".`);
 }
 
 export function hasDglNumberSpecifier(path: string): boolean {
@@ -205,10 +296,13 @@ export function hasDglNumberSpecifier(path: string): boolean {
     return /(?:^|[^%])(?:%%)*%(?:0\d{1,2})?d/.test(name);
 }
 
+/** Reads a string variable, or the first item of a string list. */
 export function readDglStringVariable(source: string, name: string): string | undefined {
     for (const line of source.split("\n")) {
         const match = line.match(assignment);
-        if (match?.[2] === name && match[3].startsWith('"')) return JSON.parse(match[3]);
+        if (match?.[2] !== name) continue;
+        if (match[3].startsWith('"')) return JSON.parse(match[3]);
+        if (/^\[[ \t]*"/.test(match[3])) return listItems(match[3])[0] as string;
     }
 }
 
@@ -216,12 +310,34 @@ export function dglInputKey(input: DglFormInput): string {
     return `${input.binding}:${input.type}:${input.name}`;
 }
 
+export function isDglListInput(input: DglFormInput): input is DglListInput {
+    return input.binding === "variable" && "list" in input && input.list === true && input.type !== "integer" && input.type !== "number";
+}
+
+export function isDglNumberListInput(input: DglFormInput): input is DglNumberListInput {
+    return input.binding === "variable" && "list" in input && input.list === true && (input.type === "integer" || input.type === "number");
+}
+
+function numberLiteral(type: DglNumberType, value: string, rules: DglNumberRules, label: string): string {
+    const literal = validateDglNumber(type, value, rules, label);
+    return type === "number" && !/[.e]/.test(literal) ? literal + ".0" : literal;
+}
+
 function scalarLiteral(input: DglVariableInput, value: DglFormValue): string {
-    if (input.type === "checkbox") return value === true ? "true" : "false";
-    if (input.type === "integer" || input.type === "number") {
-        const literal = validateDglNumber(input.type, String(value), input.rules, input.label);
-        return input.type === "number" && !/[.e]/.test(literal) ? literal + ".0" : literal;
+    if (isDglNumberListInput(input)) {
+        const items = Array.isArray(value) ? value : [];
+        return "[" + items.map((item) => numberLiteral(input.type, item, input.rules, input.label)).join(", ") + "]";
     }
+    if (isDglListInput(input)) {
+        const items = Array.isArray(value) ? value : [];
+        if (items.length < input.min || (input.max !== undefined && items.length > input.max)) {
+            throw new Error(`${input.label} needs ${describeCount(input.min, input.max)}.`);
+        }
+        if (items.some((item) => !item)) throw new Error(`Choose a file for each item in ${input.label}.`);
+        return "[" + items.map((item) => JSON.stringify(item)).join(", ") + "]";
+    }
+    if (input.type === "checkbox") return value === true ? "true" : "false";
+    if (input.type === "integer" || input.type === "number") return numberLiteral(input.type, String(value), input.rules, input.label);
     return JSON.stringify(String(value));
 }
 
@@ -265,7 +381,7 @@ export async function prepareDglFormRun(source: string, form: DglForm, values: R
         } else {
             const current = value ?? input.defaultValue;
             const literal = scalarLiteral(input, current);
-            if (current !== input.defaultValue) lines[input.line] = input.prefix + literal + input.suffix;
+            if (literal !== scalarLiteral(input, input.defaultValue)) lines[input.line] = input.prefix + literal + input.suffix;
         }
     }
     const files = await Promise.all(uploads.map(async ({ name, file }): Promise<[string, DglJobInput]> => {

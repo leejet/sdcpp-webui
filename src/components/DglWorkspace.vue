@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { getCapabilities, getJob, getMediaFiles, getModelFiles, inspectDglFile, mediaViewUrl, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
-import { dglInputKey, hasDglNumberSpecifier, isDglFormValueStale, parseDglForm, writeDglFormValue, prepareDglFormRun, readDglStringVariable, type DglForm, type DglFormInput, type DglMediaInput, type DglFormOutput, type DglFormValue } from "../lib/dglForm";
+import { dglInputKey, hasDglNumberSpecifier, isDglFormValueStale, isDglListInput, isDglNumberListInput, parseDglForm, writeDglFormValue, prepareDglFormRun, readDglStringVariable, type DglForm, type DglFormInput, type DglMediaInput, type DglListInput, type DglModelInput, type DglNumberInput, type DglNumberListInput, type DglFormOutput, type DglFormValue } from "../lib/dglForm";
 import { droppedDglScript, parseDglMediaPath, type DglMediaKind } from "../lib/dglMedia";
 import { describeDglNumberRules, validateDglNumber } from "../lib/dglNumbers";
 import { dglSessionKey, normalizeDglSession, type DglDocument, type DglDocumentKind, type DglSession } from "../lib/dglSession";
@@ -11,6 +11,7 @@ import AutosizeTextarea from "./AutosizeTextarea.vue";
 import ChevronIcon from "./ChevronIcon.vue";
 import DglEditor from "./DglEditor.vue";
 import DglNumberField from "./DglNumberField.vue";
+import DglListField from "./DglListField.vue";
 import DglMediaFile from "./DglMediaFile.vue";
 import GeneratingCanvas from "./GeneratingCanvas.vue";
 import DglResult from "./DglResult.vue";
@@ -88,13 +89,13 @@ const showForm = computed(() => view.value === "form" && !!form.value);
 const currentRun = computed(() => submittedRun.value?.revision === documentRevision.value ? submittedRun.value : undefined);
 const showRun = computed(() => !showForm.value || !!currentRun.value);
 const canRun = computed(() => !busy.value && !running.value && !!source.value.trim());
-const modelInputs = computed(() => form.value?.inputs.filter((input) => input.type === "model") ?? []);
+const modelInputs = computed(() => form.value?.inputs.filter((input): input is DglModelInput | DglListInput => input.type === "model") ?? []);
 const textInputs = computed(() => form.value?.inputs.filter((input) => input.type === "text" || input.type === "textarea" || input.type === "file"
-    || isMediaInput(input)) ?? []);
-const hasMediaInputs = computed(() => textInputs.value.some(isMediaInput));
+    || isMediaInput(input) || (isDglListInput(input) && input.type !== "model")) ?? []);
+const hasMediaInputs = computed(() => textInputs.value.some((input) => isMediaInput(input) || isDglListInput(input)));
 const mediaFiles = ref<MediaFile[]>();
 const mediaFilesError = ref("");
-const paramInputs = computed(() => form.value?.inputs.filter((input) => input.type === "integer" || input.type === "number" || input.type === "checkbox"
+const paramInputs = computed(() => form.value?.inputs.filter((input) => ((input.type === "integer" || input.type === "number") && !isDglNumberListInput(input)) || input.type === "checkbox"
     || input.type === "select" || input.type === "sampler" || input.type === "scheduler") ?? []);
 const samplerNames = ref<string[]>([]);
 const schedulerNames = ref<string[]>([]);
@@ -228,7 +229,39 @@ function setField(input: DglFormInput, value: DglFormValue): void {
 
 function fieldValue(input: Exclude<DglFormInput, { type: "file" }>): string | boolean {
     const value = formValues.value.get(dglInputKey(input));
-    return typeof value === "string" || typeof value === "boolean" ? value : input.defaultValue;
+    if (typeof value === "string" || typeof value === "boolean") return value;
+    return typeof input.defaultValue === "string" || typeof input.defaultValue === "boolean" ? input.defaultValue : "";
+}
+
+function listValue(input: DglListInput | DglNumberListInput): string[] {
+    const value = formValues.value.get(dglInputKey(input));
+    return Array.isArray(value) ? value : input.defaultValue;
+}
+
+function listPair(input: DglListInput): DglNumberListInput | undefined {
+    const pair = input.pair && form.value?.inputs.find((field) => field.name === input.pair);
+    return pair && isDglNumberListInput(pair) ? pair : undefined;
+}
+
+function setList(input: DglListInput, items: string[], values: string[] | undefined): void {
+    // Both lists go into one source edit: the script must not be reparsed with mismatched counts in between.
+    const pair = values ? listPair(input) : undefined;
+    const counted = listValue(input).length === items.length;
+    formValues.value.set(dglInputKey(input), items);
+    let next = writeDglFormValue(source.value, input, items);
+    if (pair && values && (counted || next !== source.value)) {
+        formValues.value.set(dglInputKey(pair), values);
+        next = writeDglFormValue(next, pair, values);
+    }
+    if (next !== source.value) source.value = next;
+}
+
+function listOptions(input: DglListInput): (current: string) => { value: string; label: string }[] {
+    return input.type === "model" ? (current) => modelOptions(input, current) : (current) => mediaOptions(input.type as DglMediaInput["type"], current);
+}
+
+function listPreview(input: DglListInput) {
+    return input.type === "model" ? undefined : (path: string, label: string) => mediaPreview(input.type as DglMediaInput["type"], path, label);
 }
 
 function numberHint(input: DglFormInput): string {
@@ -452,7 +485,7 @@ async function runScript(): Promise<void> {
                     if (value.type.startsWith("image/") && !runFileUrls.has(value)) runFileUrls.set(value, URL.createObjectURL(value));
                     result.before = { file: value, label };
                 } else {
-                    const beforePath = typeof value === "string" ? value : readDglStringVariable(script, output.compare);
+                    const beforePath = typeof value === "string" ? value : Array.isArray(value) ? value[0] : readDglStringVariable(script, output.compare);
                     if (beforePath) result.before = { path: beforePath, label };
                 }
             }
@@ -509,8 +542,8 @@ watch([opened, source, cleanSource, view, formValues], () => {
         source: source.value,
         cleanSource: modified.value ? cleanSource.value : undefined,
         view: view.value,
-        formValues: Array.from(formValues.value).filter((entry): entry is [string, string | boolean] =>
-            typeof entry[1] === "string" || typeof entry[1] === "boolean"),
+        formValues: Array.from(formValues.value).filter((entry): entry is [string, string | boolean | string[]] =>
+            typeof entry[1] === "string" || typeof entry[1] === "boolean" || Array.isArray(entry[1])),
     };
 }, { deep: true, flush: "post" });
 
@@ -541,31 +574,29 @@ function choiceOptions(input: DglFormInput): string[] {
 }
 
 function isMediaInput(input: DglFormInput): input is DglMediaInput {
-    return input.binding === "variable" && (input.type === "image" || input.type === "video" || input.type === "audio");
+    return input.binding === "variable" && (input.type === "image" || input.type === "video" || input.type === "audio") && !isDglListInput(input);
 }
 
-function mediaOptions(input: DglMediaInput): { value: string; label: string }[] {
+function mediaOptions(kind: DglMediaInput["type"], current: string): { value: string; label: string }[] {
     const options = (mediaFiles.value ?? [])
-        .filter((file) => file.kind === input.type)
+        .filter((file) => file.kind === kind)
         .map((file) => ({ value: `${file.root}/${file.path}`, label: `${file.root}/${file.path}` }));
-    const current = String(fieldValue(input));
     if (current && !options.some((option) => option.value === current)) options.unshift({ value: current, label: current });
     return options;
 }
 
-function mediaPreview(input: DglMediaInput) {
+function mediaPreview(kind: DglMediaInput["type"], path: string, label: string) {
     if (!mediaAllowed.value) return;
-    const file = parseDglMediaPath(String(fieldValue(input)), mediaOutput.value);
-    if (!file || (file.kind === "avi" ? "video" : file.kind) !== input.type) return;
-    return { url: mediaViewUrl(file.root, file.path, file.root === "output" ? outputRevision.value : 0), kind: file.kind, label: input.label, path: file.label };
+    const file = parseDglMediaPath(path, mediaOutput.value);
+    if (!file || (file.kind === "avi" ? "video" : file.kind) !== kind) return;
+    return { url: mediaViewUrl(file.root, file.path, file.root === "output" ? outputRevision.value : 0), kind: file.kind, label, path: file.label };
 }
 
-function modelOptions(input: DglFormInput): { value: string; label: string }[] {
+function modelOptions(input: DglFormInput, current = String(fieldValue(input as Exclude<DglFormInput, { type: "file" }>))): { value: string; label: string }[] {
     const categories = input.type === "model" ? input.categories : undefined;
     const options = (modelFiles.value ?? [])
         .filter((file) => file.path && (!categories || categories.includes(file.category)))
         .map((file) => ({ value: file.path!, label: file.name || file.id }));
-    const current = String(fieldValue(input as Exclude<DglFormInput, { type: "file" }>));
     if (current && !options.some((option) => option.value === current)) options.unshift({ value: current, label: current });
     return options;
 }
@@ -691,7 +722,10 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                         <div class="dgl-models">
                             <div v-for="input in modelInputs" :key="dglInputKey(input)" class="field">
                                 <label :for="'dgl-input-' + input.name">{{ input.label }}</label>
-                                <SearchableSelect :id="'dgl-input-' + input.name" :model-value="String(fieldValue(input))"
+                                <DglListField v-if="isDglListInput(input)" :id="'dgl-input-' + input.name" :input="input" :items="listValue(input)"
+                                    :pair="listPair(input)" :values="listPair(input) && listValue(listPair(input)!)" :options="listOptions(input)"
+                                    @change="(items, values) => setList(input, items, values)" />
+                                <SearchableSelect v-else :id="'dgl-input-' + input.name" :model-value="String(fieldValue(input))"
                                     :options="modelOptions(input)" :placeholder="modelFiles ? 'Search model files' : 'Loading model files…'"
                                     :aria-label="input.label" @update:model-value="setField(input, $event)" />
                             </div>
@@ -716,12 +750,15 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                             :visible="active && showForm" @update:model-value="setField(input, $event)" />
                         <template v-else-if="isMediaInput(input) && mediaFiles">
                             <SearchableSelect :id="'dgl-input-' + input.name" :model-value="String(fieldValue(input))"
-                                :options="mediaOptions(input)" :placeholder="'Search ' + input.type + ' files'"
+                                :options="mediaOptions(input.type, String(fieldValue(input)))" :placeholder="'Search ' + input.type + ' files'"
                                 :aria-label="input.label" @update:model-value="setField(input, $event)" />
-                            <div v-if="mediaPreview(input)" class="dgl-media-input">
-                                <DglMediaFile v-bind="mediaPreview(input)!" @expand-image="(src, alt) => emit('expand-image', src, alt)" />
+                            <div v-if="mediaPreview(input.type, String(fieldValue(input)), input.label)" class="dgl-media-input">
+                                <DglMediaFile v-bind="mediaPreview(input.type, String(fieldValue(input)), input.label)!" @expand-image="(src, alt) => emit('expand-image', src, alt)" />
                             </div>
                         </template>
+                        <DglListField v-else-if="isDglListInput(input)" :id="'dgl-input-' + input.name" :input="input" :items="listValue(input)"
+                            :pair="listPair(input)" :values="listPair(input) && listValue(listPair(input)!)" :options="listOptions(input)" :preview="listPreview(input)"
+                            @change="(items, values) => setList(input, items, values)" @expand-image="(src, alt) => emit('expand-image', src, alt)" />
                         <input v-else :id="'dgl-input-' + input.name" type="text"
                             :value="String(fieldValue(input))" @input="setField(input, ($event.target as HTMLInputElement).value)" />
                     </div>
@@ -746,7 +783,7 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                                         <label :for="'dgl-input-' + input.name">{{ input.label }}</label>
                                         <span v-if="numberHint(input)" class="dgl-param__hint">{{ numberHint(input) }}</span>
                                     </div>
-                                    <DglNumberField :id="'dgl-input-' + input.name" :input="input" :model-value="String(fieldValue(input))"
+                                    <DglNumberField :id="'dgl-input-' + input.name" :input="input as DglNumberInput" :model-value="String(fieldValue(input))"
                                         :error="fieldErrors.get(dglInputKey(input))" :random="input.type === 'integer' && /seed/i.test(input.name)"
                                         @update:model-value="setField(input, $event)" />
                                 </div>
