@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { getCapabilities, getJob, getMediaFiles, getModelFiles, inspectDglFile, mediaViewUrl, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
-import { dglInputKey, hasDglNumberSpecifier, isDglFormValueStale, isDglListInput, isDglNumberListInput, parseDglForm, writeDglFormValue, prepareDglFormRun, readDglStringVariable, type DglForm, type DglFormInput, type DglMediaInput, type DglListInput, type DglModelInput, type DglNumberInput, type DglNumberListInput, type DglFormOutput, type DglFormValue } from "../lib/dglForm";
+import { canWriteDglFormValue, dglInputKey, hasDglNumberSpecifier, isDglFormValueStale, isDglListInput, isDglNumberListInput, parseDglForm, writeDglFormValue, prepareDglFormRun, readDglStringVariable, type DglForm, type DglFormInput, type DglMediaInput, type DglListInput, type DglModelInput, type DglNumberInput, type DglNumberListInput, type DglFormOutput, type DglFormValue } from "../lib/dglForm";
 import { droppedDglScript, parseDglMediaPath, type DglMediaKind } from "../lib/dglMedia";
 import { describeDglNumberRules, validateDglNumber } from "../lib/dglNumbers";
 import { dglSessionKey, normalizeDglSession, type DglDocument, type DglDocumentKind, type DglSession } from "../lib/dglSession";
@@ -264,15 +264,13 @@ function listPair(input: DglListInput): DglNumberListInput | undefined {
 }
 
 function setList(input: DglListInput, items: string[], values: string[] | undefined): void {
-    // Both lists go into one source edit: the script must not be reparsed with mismatched counts in between.
+    // Both lists go into one source edit, and only when both serialize: the script must never hold mismatched counts.
     const pair = values ? listPair(input) : undefined;
-    const counted = listValue(input).length === items.length;
     formValues.value.set(dglInputKey(input), items);
+    if (pair && values) formValues.value.set(dglInputKey(pair), values);
+    if (!canWriteDglFormValue(input, items) || (pair && values && !canWriteDglFormValue(pair, values))) return;
     let next = writeDglFormValue(source.value, input, items);
-    if (pair && values && (counted || next !== source.value)) {
-        formValues.value.set(dglInputKey(pair), values);
-        next = writeDglFormValue(next, pair, values);
-    }
+    if (pair && values) next = writeDglFormValue(next, pair, values);
     if (next !== source.value) source.value = next;
 }
 

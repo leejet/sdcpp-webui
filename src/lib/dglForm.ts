@@ -112,7 +112,11 @@ function countOption(options: Record<string, unknown>, key: string): number | un
 }
 
 function listItems(literal: string): unknown[] {
-    return JSON.parse(literal.replace(/,[ \t]*\]$/, "]")) as unknown[];
+    const inner = literal.slice(1, -1).trim().replace(/,$/, "").trim();
+    if (!inner) return [];
+    if (inner.startsWith('"')) return JSON.parse("[" + inner + "]") as unknown[];
+    // DGL number literals allow forms JSON rejects, such as +1.0 and 01.
+    return inner.split(",").map((item) => Number(item.trim()));
 }
 
 function pathListInput(field: DglVariableField, type: DglListInput["type"], options: Record<string, unknown>, literal: string): DglListInput {
@@ -347,6 +351,10 @@ function tryScalarLiteral(input: DglVariableInput, value: DglFormValue): string 
     } catch {
         return undefined;
     }
+}
+
+export function canWriteDglFormValue(input: DglFormInput, value: DglFormValue): boolean {
+    return input.binding === "variable" && tryScalarLiteral(input, value) !== undefined;
 }
 
 export function writeDglFormValue(source: string, input: DglFormInput, value: DglFormValue): string {
