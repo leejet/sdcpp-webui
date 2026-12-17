@@ -90,8 +90,75 @@ async function refresh(): Promise<void> {
     }
 }
 
+// Active download jobs survive a reload, so the page can keep showing and cancelling them.
+const storageKey = "sdcpp-webui-dgl-downloads";
+function saveTasks(): void {
+    try {
+        const stored = activeTasks.value.map((task) => ({ id: task.job!.id, paths: task.paths }));
+        window.localStorage.setItem(storageKey, JSON.stringify(stored));
+    } catch {
+        // Storage can be unavailable or full.
+    }
+}
+function storedTasks(): { id: string; paths: string[] }[] {
+    try {
+        const stored = JSON.parse(window.localStorage.getItem(storageKey) || "[]");
+        return Array.isArray(stored) ? stored.filter((item) => typeof item?.id === "string" && Array.isArray(item.paths)) : [];
+    } catch {
+        return [];
+    }
+}
+
 function removeTask(task: DownloadTask): void {
     tasks.value = tasks.value.filter((item) => item.id !== task.id);
+}
+
+const gone = (error: unknown) => /^job (not found|expired)$/.test(describeError(error));
+
+// Polls until the job ends. A failed poll keeps the job and retries more slowly, because the server
+// keeps downloading while the connection is down.
+async function track(task: DownloadTask): Promise<void> {
+    const poll = task.poll;
+    let failures = 0;
+    try {
+        while (!poll.signal.aborted && active(task)) {
+            const delay = props.pollIntervalMs * Math.min(2 ** failures, 10);
+            await new Promise((resolve) => window.setTimeout(resolve, delay));
+            if (poll.signal.aborted) return;
+            try {
+                const detail = task.job?.progress?.detail;
+                const status = await getJob<DglDownloadJob>("", task.job!.id, poll.signal);
+                failures = 0;
+                task.error = "";
+                task.job = status;
+                if (status.progress?.detail !== detail) void refresh();
+            } catch (error) {
+                if (poll.signal.aborted) return;
+                if (gone(error)) {
+                    removeTask(task);
+                    break;
+                }
+                if (++failures >= maxPollFailures) task.error = `Cannot reach the server (${describeError(error)}). Still retrying.`;
+            }
+        }
+        if (poll.signal.aborted || !task.job || active(task)) return;
+        if (task.job.status === "failed") task.error = task.job.error?.message || "Download failed.";
+        if (task.job.status === "completed") {
+            removeTask(task);
+            emit("downloaded");
+        }
+    } finally {
+        if (!poll.signal.aborted) {
+            saveTasks();
+            await refresh();
+        }
+    }
+}
+
+function start(paths: string[], job: DglDownloadJob): void {
+    tasks.value = [...tasks.value, { id: ++nextTaskId, paths, job, error: "", cancelling: false, poll: new AbortController() }];
+    saveTasks();
+    void track(tasks.value[tasks.value.length - 1]);
 }
 
 async function download(paths: string[]): Promise<void> {
@@ -109,40 +176,20 @@ async function download(paths: string[]): Promise<void> {
         submitting.value = submitting.value.filter((path) => !paths.includes(path));
     }
     // The server returns the running job when the same files are requested again.
-    const existing = tasks.value.find((task) => task.job?.id === status.id && active(task));
-    if (existing) return;
-    tasks.value = [...tasks.value, { id: ++nextTaskId, paths, job: status, error: "", cancelling: false, poll: new AbortController() }];
-    const task = tasks.value[tasks.value.length - 1];
-    const poll = task.poll;
-    try {
-        let failures = 0;
-        while (!poll.signal.aborted && (status.status === "queued" || status.status === "generating")) {
-            await new Promise((resolve) => window.setTimeout(resolve, props.pollIntervalMs));
-            if (poll.signal.aborted) break;
-            try {
-                const detail = status.progress?.detail;
-                status = await getJob<DglDownloadJob>("", status.id, poll.signal);
-                failures = 0;
-                task.job = status;
-                if (status.progress?.detail !== detail) void refresh();
-            } catch (error) {
-                if (poll.signal.aborted || ++failures >= maxPollFailures) throw error;
-            }
+    if (!tasks.value.some((task) => task.job?.id === status.id && active(task))) start(paths, status);
+}
+
+async function restore(): Promise<void> {
+    for (const { id, paths } of storedTasks()) {
+        if (tasks.value.some((task) => task.job?.id === id)) continue;
+        try {
+            const status = await getJob<DglDownloadJob>("", id);
+            if (status.status === "queued" || status.status === "generating") start(paths, status);
+        } catch {
+            // The job ended or the server restarted; there is nothing to resume.
         }
-        if (poll.signal.aborted) return;
-        if (status.status === "failed") task.error = status.error?.message || "Download failed.";
-        if (status.status === "completed") {
-            removeTask(task);
-            emit("downloaded");
-        }
-    } catch (error) {
-        if (poll.signal.aborted) return;
-        // The server keeps downloading; choosing Download again resumes tracking the same job.
-        removeTask(task);
-        tasks.value = [...tasks.value, { ...task, job: undefined, error: describeError(error) }];
-    } finally {
-        if (!poll.signal.aborted) await refresh();
     }
+    saveTasks();
 }
 
 async function cancel(task: DownloadTask): Promise<void> {
@@ -169,6 +216,7 @@ watch(() => props.source, () => {
     checkTimer = window.setTimeout(() => void refresh(), 500);
 });
 watch(() => props.serverAuthRevision, () => void refresh(), { immediate: true });
+void restore();
 onBeforeUnmount(() => {
     window.clearTimeout(checkTimer);
     checkRequest?.abort();
