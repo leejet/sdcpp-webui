@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { getCapabilities, getJob, getMediaFiles, getModelFiles, inspectDglFile, mediaViewUrl, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
+import { cancelJob, getCapabilities, getJob, getMediaFiles, getModelFiles, inspectDglFile, mediaViewUrl, listDglScripts, listDglTemplates, loadDglScript, loadDglTemplate, saveDglScript, submitDglJob } from "../lib/api";
 import { canWriteDglFormValue, dglInputKey, hasDglNumberSpecifier, isDglFormValueStale, isDglListInput, isDglNumberListInput, parseDglForm, writeDglFormValue, prepareDglFormRun, readDglStringVariable, type DglForm, type DglFormInput, type DglMediaInput, type DglListInput, type DglModelInput, type DglNumberInput, type DglNumberListInput, type DglFormOutput, type DglFormValue } from "../lib/dglForm";
 import { droppedDglScript, parseDglMediaPath, type DglMediaKind } from "../lib/dglMedia";
 import { describeDglNumberRules, validateDglNumber } from "../lib/dglNumbers";
@@ -52,6 +52,7 @@ const saveNameInput = ref<HTMLInputElement>();
 const saveName = ref("");
 const namingFile = ref(false);
 const running = ref(false);
+const cancelling = ref(false);
 const runError = ref("");
 const job = ref<DglJob | null>(null);
 const resultDialog = ref<HTMLDialogElement>();
@@ -134,6 +135,8 @@ const fieldErrors = computed(() => {
     return errors;
 });
 const canRunForm = computed(() => canRun.value && !fieldErrors.value.size);
+const canCancelRun = computed(() => running.value && !cancelling.value && !!job.value?.id && !job.value.cancel_requested
+    && (job.value.status === "queued" || job.value.status === "generating"));
 const formResult = computed(() => {
     const result = currentRun.value?.outputs && job.value?.status === "completed" ? job.value.result : null;
     return result && (currentRun.value!.outputs!.length || runResult.value) ? result : null;
@@ -603,6 +606,20 @@ async function runScript(): Promise<void> {
     }
 }
 
+async function cancelRun(): Promise<void> {
+    const id = job.value?.id;
+    if (!id || !canCancelRun.value) return;
+    cancelling.value = true;
+    try {
+        const status = await cancelJob("", id) as DglJob;
+        if (job.value?.id === id) job.value = status;
+    } catch (error) {
+        if (job.value?.id === id) runError.value = describeError(error);
+    } finally {
+        cancelling.value = false;
+    }
+}
+
 watch(formValues, (values) => {
     const next = new Map<string, string>();
     for (const [key, value] of values) {
@@ -808,7 +825,8 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
                     <label v-if="mediaAllowed && !showForm" class="dgl-media-toggle"><input v-model="mediaEnabled" type="checkbox" /> Media view</label>
                     <button v-if="openedName" class="btn-ghost dgl-btn-sm" type="button" :disabled="busy" aria-haspopup="dialog" @click="showSaveAs">Save as…</button>
                     <button class="btn-secondary dgl-btn-sm" type="button" :disabled="busy" title="Save the script source (Ctrl / ⌘ + S)" @click="saveCurrentScript">Save</button>
-                    <button class="btn dgl-btn-sm dgl-run" type="button" :disabled="showForm ? !canRunForm : !canRun" title="Ctrl / ⌘ + Enter" @click="runScript">{{ running ? 'Running…' : 'Run' }}</button>
+                    <button v-if="running" class="btn-danger dgl-btn-sm dgl-run" type="button" :disabled="!canCancelRun" @click="cancelRun">{{ cancelling || job?.cancel_requested ? 'Cancelling…' : 'Cancel' }}</button>
+                    <button v-else class="btn dgl-btn-sm dgl-run" type="button" :disabled="showForm ? !canRunForm : !canRun" title="Ctrl / ⌘ + Enter" @click="runScript">Run</button>
                 </div>
             </div>
             <p v-if="dropMessage" class="status-message" :class="{ 'status-message--error': dropFailed }" role="status">{{ dropMessage }}</p>
