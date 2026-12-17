@@ -23,6 +23,7 @@ const stages: Record<string, string> = {
     video_upscale: "Upscaling video",
     adetailer: "ADetailer",
     encoding: "Encoding output",
+    downloading: "Downloading models",
 };
 const details: Record<string, string> = {
     positive_prompt: "Positive prompt",
@@ -67,6 +68,27 @@ const trackValue = computed(() => {
 });
 const percent = computed(() => determinate.value ? Math.floor(value.value! / total.value! * 100) : null);
 const unit = computed(() => progress.value?.unit || "steps");
+function formatBytes(bytes: number): string {
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let index = 0;
+    while (bytes >= 1024 && index < units.length - 1) {
+        bytes /= 1024;
+        ++index;
+    }
+    return index ? `${bytes.toFixed(1)} ${units[index]}` : `${bytes} B`;
+}
+const amount = computed(() => unit.value === "bytes"
+    ? `${formatBytes(completed.value ?? 0)}/${formatBytes(total.value ?? 0)}`
+    : `${completed.value}/${total.value}`);
+function formatDuration(seconds: number): string {
+    seconds = Math.max(0, Math.round(seconds));
+    if (seconds < 60) return `${seconds}s`;
+    if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
+}
+const rate = computed(() => running.value && unit.value === "bytes" && progress.value?.rate ? progress.value.rate : null);
+const speed = computed(() => rate.value ? `${formatBytes(Math.round(rate.value))}/s` : "");
+const remaining = computed(() => rate.value && determinate.value ? formatDuration((total.value! - value.value!) / rate.value) : "");
 const pass = computed(() => {
     if (progress.value) {
         return progress.value.stage === "sampling" || progress.value.detail === "sampling" ? progress.value.pass : 0;
@@ -95,9 +117,11 @@ const description = computed(() => [label.value, detail.value, pass.value ? `Pas
             <div class="generation-progress__metrics">
                 <span v-if="stage === 'queued' && running">Queue {{ job.queue_position ?? 0 }}</span>
                 <template v-else-if="running && determinate">
-                    <span :title="`${pass ? `Pass ${pass} · ` : ''}${completed} / ${total} ${unit}`">{{ completed }}/{{ total }}</span>
+                    <span :title="`${pass ? `Pass ${pass} · ` : ''}${completed} / ${total} ${unit}`">{{ amount }}</span>
                     <span class="generation-progress__percent">{{ percent }}%</span>
                 </template>
+                <span v-if="speed" title="Download speed">{{ speed }}</span>
+                <span v-if="remaining" title="Estimated time remaining">{{ remaining }} left</span>
                 <span title="Total generation time">{{ elapsed }}</span>
             </div>
             <slot name="actions" />

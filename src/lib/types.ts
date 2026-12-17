@@ -218,6 +218,7 @@ export interface Job {
     completed: number | null;
     total: number | null;
     unit: string | null;
+    rate?: number | null;
     stage_elapsed_ms: number;
     elapsed_ms: number;
   } | null;
@@ -327,6 +328,26 @@ export type DglSourceInspection = ({ status: "found" } & DglSource) | { status: 
 export interface DglJobInput {
     type: "string" | "bytes";
     value: string;
+}
+
+export interface DglModelSource {
+    path: string;
+    url: string;
+    line: number;
+    state: "present" | "missing" | "no_digest" | "blocked";
+    reason?: string;
+}
+
+export interface DglModelSourceCheck {
+    download_allowed: boolean;
+    download_reason?: string;
+    models: DglModelSource[];
+}
+
+export interface DglDownloadJob extends Omit<ProgressJob, "preview"> {
+    id: string;
+    status: "queued" | "generating" | "completed" | "failed" | "cancelled";
+    error: { code: string; message: string } | null;
 }
 
 export interface DglJob extends Omit<ProgressJob, "preview"> {

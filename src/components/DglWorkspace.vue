@@ -14,6 +14,7 @@ import DglEditor from "./DglEditor.vue";
 import DglNumberField from "./DglNumberField.vue";
 import DglListField from "./DglListField.vue";
 import DglMediaFile from "./DglMediaFile.vue";
+import DglModelSources from "./DglModelSources.vue";
 import GeneratingCanvas from "./GeneratingCanvas.vue";
 import DglResult from "./DglResult.vue";
 import GenerationProgress from "./GenerationProgress.vue";
@@ -112,6 +113,9 @@ const currentRun = computed(() => submittedRun.value?.revision === documentRevis
 const showRun = computed(() => !showForm.value || !!currentRun.value);
 const canRun = computed(() => !busy.value && !running.value && !!source.value.trim());
 const modelInputs = computed(() => form.value?.inputs.filter((input): input is DglModelInput | DglListInput => input.type === "model") ?? []);
+const modelInputPaths = computed(() => modelInputs.value.flatMap((input) => isDglListInput(input) ? listValue(input) : [String(fieldValue(input))]));
+const knownModelPaths = computed(() => modelFiles.value?.flatMap((file) => file.path ? [file.path] : []));
+const modelSources = ref<InstanceType<typeof DglModelSources>>();
 const textInputs = computed(() => form.value?.inputs.filter((input) => input.type === "text" || input.type === "textarea" || input.type === "file"
     || isMediaInput(input) || (isDglListInput(input) && input.type !== "model")) ?? []);
 const hasMediaInputs = computed(() => textInputs.value.some((input) => isMediaInput(input) || isDglListInput(input)));
@@ -603,6 +607,9 @@ async function runScript(): Promise<void> {
         if (!abort.signal.aborted) runError.value = describeError(error);
     } finally {
         running.value = false;
+        // A run can download declared models when the server enables automatic downloads.
+        reloadModelFiles();
+        void modelSources.value?.refresh();
     }
 }
 
@@ -720,12 +727,14 @@ watch([hasMediaInputs, mediaAllowed, () => props.serverAuthRevision], ([needed, 
         (error) => { mediaFilesError.value = describeError(error); });
 }, { immediate: true });
 
-watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
-    if (!inputs.length) return;
+function reloadModelFiles(): void {
+    if (!modelInputs.value.length) return;
     modelFilesError.value = "";
     void getModelFiles("").then((response) => { modelFiles.value = response.files; },
         (error) => { modelFilesError.value = describeError(error); });
-}, { immediate: true });
+}
+
+watch([modelInputs, () => props.serverAuthRevision], reloadModelFiles, { immediate: true });
 </script>
 
 <template>
@@ -833,6 +842,8 @@ watch([modelInputs, () => props.serverAuthRevision], ([inputs]) => {
             <p v-if="fileError && !namingFile" class="status-message status-message--error" role="alert">{{ fileError }}</p>
             <p v-if="formState.error" class="status-message status-message--error" role="alert">{{ formState.error }}</p>
             <p v-if="!showForm && (runError || job?.error)" class="status-message status-message--error" role="alert">{{ runError || job?.error?.message }}</p>
+            <DglModelSources ref="modelSources" :source="source" :poll-interval-ms="pollIntervalMs" :server-auth-revision="serverAuthRevision"
+                :model-paths="modelInputPaths" :known-models="knownModelPaths" @downloaded="reloadModelFiles" />
             <div v-show="!showForm" class="dgl-editor__source">
                 <DglEditor ref="editor" v-model="source" :document-revision="documentRevision" :read-only="busy"
                     :media-view="canViewMedia && !showForm" :media-output="mediaOutput" :output-revision="outputRevision" :saved-paths="savedPaths"

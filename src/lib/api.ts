@@ -1,4 +1,4 @@
-import type { Capabilities, Job, Recipe, MediaFile, ModelFile, ModelStatus, CatalogError, DglJob, DglJobInput, DglSourceInspection, ProgressJob } from "./types";
+import type { Capabilities, Job, Recipe, MediaFile, ModelFile, ModelStatus, CatalogError, DglJob, DglJobInput, DglSourceInspection, DglModelSourceCheck, DglDownloadJob, ProgressJob } from "./types";
 
 function withBase(baseUrl: string, path: string): string {
     const base = String(baseUrl || window.location.pathname).trim().replace(/\/+$/, "");
@@ -166,6 +166,23 @@ export function saveDglScript(name: string, source: string, previousSource?: str
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, source, previous_source: previousSource }),
+    });
+}
+
+export function checkDglModels(source: string, signal?: AbortSignal): Promise<DglModelSourceCheck> {
+    return fetchJson("", dglPath + "/models/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source }),
+        signal,
+    });
+}
+
+export function downloadDglModels(source: string, paths: string[]): Promise<DglDownloadJob> {
+    return fetchJson("", dglPath + "/downloads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source, paths }),
     });
 }
 
