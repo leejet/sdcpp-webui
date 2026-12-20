@@ -13,6 +13,7 @@ import DglFileTree from "./DglFileTree.vue";
 import DglEditor from "./DglEditor.vue";
 import DglNumberField from "./DglNumberField.vue";
 import DglListField from "./DglListField.vue";
+import DglMediaUpload from "./DglMediaUpload.vue";
 import DglMediaFile from "./DglMediaFile.vue";
 import DglModelSources from "./DglModelSources.vue";
 import GeneratingCanvas from "./GeneratingCanvas.vue";
@@ -111,7 +112,8 @@ const form = computed(() => formState.value.form);
 const showForm = computed(() => view.value === "form" && !!form.value);
 const currentRun = computed(() => submittedRun.value?.revision === documentRevision.value ? submittedRun.value : undefined);
 const showRun = computed(() => !showForm.value || !!currentRun.value);
-const canRun = computed(() => !busy.value && !running.value && !!source.value.trim());
+const mediaUploads = ref(0);
+const canRun = computed(() => !busy.value && !running.value && !mediaUploads.value && !!source.value.trim());
 const modelInputs = computed(() => form.value?.inputs.filter((input): input is DglModelInput | DglListInput => input.type === "model") ?? []);
 const modelInputPaths = computed(() => modelInputs.value.flatMap((input) => isDglListInput(input) ? listValue(input) : [String(fieldValue(input))]));
 const knownModelPaths = computed(() => modelFiles.value?.flatMap((file) => file.path ? [file.path] : []));
@@ -699,6 +701,39 @@ function mediaOptions(kind: DglMediaInput["type"], current: string): { value: st
     return options;
 }
 
+function trackMediaUpload(active: boolean): void {
+    mediaUploads.value = Math.max(0, mediaUploads.value + (active ? 1 : -1));
+}
+
+function mediaFilePath(file: MediaFile): string {
+    return `${file.root}/${file.path}`;
+}
+
+function addMediaFiles(files: MediaFile[]): void {
+    const known = new Set((mediaFiles.value ?? []).map(mediaFilePath));
+    const added = files.filter((file) => !known.has(mediaFilePath(file)));
+    if (added.length) mediaFiles.value = [...(mediaFiles.value ?? []), ...added];
+}
+
+function setUploadedMedia(input: DglMediaInput, files: MediaFile[]): void {
+    addMediaFiles(files);
+    if (files[0]) setField(input, mediaFilePath(files[0]));
+}
+
+function listUploadLimit(input: DglListInput): number | undefined {
+    return input.max === undefined ? undefined : Math.max(0, input.max - listValue(input).length);
+}
+
+function appendUploadedMedia(input: DglListInput, files: MediaFile[]): void {
+    addMediaFiles(files);
+    const pair = listPair(input);
+    const items = [...listValue(input), ...files.map(mediaFilePath)];
+    if (input.max !== undefined) items.length = Math.min(items.length, input.max);
+    const values = pair && listValue(pair).slice(0, listValue(input).length);
+    while (values && values.length < items.length) values.push(pair!.itemDefault);
+    setList(input, items, values);
+}
+
 function mediaPreview(kind: DglMediaInput["type"], path: string, label: string) {
     if (!mediaAllowed.value) return;
     const file = parseDglMediaPath(path, mediaOutput.value);
@@ -894,14 +929,31 @@ watch([modelInputs, () => props.serverAuthRevision], reloadModelFiles, { immedia
                         <AutosizeTextarea v-else-if="input.type === 'textarea'" :id="'dgl-input-' + input.name" class="dgl-textarea" resizable
                             :model-value="String(fieldValue(input))" :min-height="input === firstTextarea ? 112 : 64" :max-height="360"
                             :visible="active && showForm" @update:model-value="setField(input, $event)" />
-                        <template v-else-if="isMediaInput(input) && mediaFiles">
-                            <SearchableSelect :id="'dgl-input-' + input.name" :model-value="String(fieldValue(input))"
-                                :options="mediaOptions(input.type, String(fieldValue(input)))" :placeholder="'Search ' + input.type + ' files'"
-                                :aria-label="input.label" @update:model-value="setField(input, $event)" />
+                        <DglMediaUpload v-else-if="isMediaInput(input) && mediaFiles" v-slot="{ open, uploading }" :kind="input.type" :label="input.label" :disabled="running"
+                            @uploading="trackMediaUpload" @uploaded="setUploadedMedia(input, $event)">
+                            <div class="dgl-media-row">
+                                <SearchableSelect :id="'dgl-input-' + input.name" class="dgl-media-row__select" :model-value="String(fieldValue(input))"
+                                    :options="mediaOptions(input.type, String(fieldValue(input)))" :placeholder="'Search ' + input.type + ' files'"
+                                    :aria-label="input.label" @update:model-value="setField(input, $event)" />
+                                <button class="btn-ghost dgl-icon-btn" type="button" :disabled="running || uploading" :aria-busy="uploading"
+                                    :title="uploading ? 'Uploading…' : `Upload ${input.type} (or drop a file here)`" :aria-label="'Upload ' + input.label" @click="open">
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                        <path d="M12 15V4" /><path d="m7 9 5-5 5 5" /><path d="M5 15v4a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4" />
+                                    </svg>
+                                </button>
+                            </div>
                             <div v-if="mediaPreview(input.type, String(fieldValue(input)), input.label)" class="dgl-media-input">
                                 <DglMediaFile v-bind="mediaPreview(input.type, String(fieldValue(input)), input.label)!" @expand-image="(src, alt) => emit('expand-image', src, alt)" />
                             </div>
-                        </template>
+                        </DglMediaUpload>
+                        <DglMediaUpload v-else-if="isDglListInput(input) && input.type !== 'model' && mediaFiles" v-slot="{ open, uploading }" :kind="input.type" :label="input.label"
+                            multiple :limit="listUploadLimit(input)" :disabled="running || listUploadLimit(input) === 0"
+                            @uploading="trackMediaUpload" @uploaded="appendUploadedMedia(input, $event)">
+                            <DglListField :id="'dgl-input-' + input.name" :input="input" :items="listValue(input)"
+                                :pair="listPair(input)" :values="listPair(input) && listValue(listPair(input)!)" :options="listOptions(input)" :preview="listPreview(input)"
+                                uploadable :uploading="uploading" :upload-disabled="running || listUploadLimit(input) === 0"
+                                @change="(items, values) => setList(input, items, values)" @expand-image="(src, alt) => emit('expand-image', src, alt)" @upload="open" />
+                        </DglMediaUpload>
                         <DglListField v-else-if="isDglListInput(input)" :id="'dgl-input-' + input.name" :input="input" :items="listValue(input)"
                             :pair="listPair(input)" :values="listPair(input) && listValue(listPair(input)!)" :options="listOptions(input)" :preview="listPreview(input)"
                             @change="(items, values) => setList(input, items, values)" @expand-image="(src, alt) => emit('expand-image', src, alt)" />
@@ -1128,6 +1180,9 @@ watch([modelInputs, () => props.serverAuthRevision], reloadModelFiles, { immedia
 .dgl-form :deep(.upload-card__actions) { padding: 8px 10px; }
 .dgl-form :deep(.upload-card__actions button) { padding: 5px 12px; font-size: 13px; }
 .dgl-media-input { margin-top: 10px; }
+.dgl-media-row { display: flex; gap: 6px; align-items: flex-start; }
+.dgl-media-row__select { flex: 1; min-width: 0; }
+.dgl-media-row .dgl-icon-btn { flex: none; }
 .dgl-media-input :deep(:is(.dgl-media-file__image, .dgl-media-file__image > img, .dgl-media-file__video)) { margin-inline: 0; }
 .dgl-media-input :deep(.dgl-media-file__note) { text-align: start; }
 .dgl-media-input :deep(:is(.dgl-media-file__image > img, .dgl-media-file__video)) { max-height: 220px; }

@@ -92,6 +92,18 @@ export function inspectDglFile(file: Blob, signal?: AbortSignal): Promise<DglSou
     });
 }
 
+export function uploadMediaFile(file: File, signal?: AbortSignal): Promise<MediaFile> {
+    if (file.size > 256 * 1024 * 1024) {
+        return Promise.reject(new Error("The file exceeds the 256 MiB upload limit."));
+    }
+    return fetchJson("", "/sdcpp/v1/media/upload?" + new URLSearchParams({ name: file.name }), {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+        signal,
+    });
+}
+
 export function inspectSavedDglMedia(viewUrl: string, signal?: AbortSignal): Promise<DglSourceInspection> {
     const params = new URL(viewUrl, window.location.href).search;
     return fetchJson("", mediaMetadataPath + params, { cache: "no-store", signal });

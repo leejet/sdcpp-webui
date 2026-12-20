@@ -16,10 +16,14 @@ const props = defineProps<{
     values?: string[];
     options: (current: string) => Option[];
     preview?: (path: string, label: string) => Preview | undefined;
+    uploadable?: boolean;
+    uploading?: boolean;
+    uploadDisabled?: boolean;
 }>();
 const emit = defineEmits<{
     (event: "change", items: string[], values: string[] | undefined): void;
     (event: "expand-image", src: string, alt: string): void;
+    (event: "upload"): void;
 }>();
 
 function itemLabel(index: number): string {
@@ -90,8 +94,12 @@ function remove(index: number): void {
                 <DglMediaFile v-bind="preview(item, itemLabel(index))!" @expand-image="(src, alt) => emit('expand-image', src, alt)" />
             </div>
         </div>
-        <button class="btn-secondary dgl-list__add" type="button"
-            :disabled="input.max !== undefined && items.length >= input.max" @click="add">Add {{ input.type === 'model' ? 'file' : input.type }}</button>
+        <div class="dgl-list__actions">
+            <button class="btn-secondary dgl-list__add" type="button"
+                :disabled="input.max !== undefined && items.length >= input.max" @click="add">Add {{ input.type === 'model' ? 'file' : input.type }}</button>
+            <button v-if="uploadable" class="btn-secondary dgl-list__add" type="button" :disabled="uploading || uploadDisabled"
+                :aria-busy="uploading" @click="emit('upload')">{{ uploading ? 'Uploading…' : `Upload ${input.type}` }}</button>
+        </div>
     </div>
 </template>
 
@@ -100,6 +108,7 @@ function remove(index: number): void {
 .dgl-list__row { display: flex; gap: 6px; align-items: flex-start; }
 .dgl-list__select { flex: 1; min-width: 0; }
 .dgl-list__value { width: 96px; flex: none; }
+.dgl-list__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .dgl-list__add { justify-self: start; padding: 6px 12px; font-size: 13px; line-height: 18px; }
 .dgl-icon-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; flex: none; }
 .dgl-media-input { margin-top: 10px; }
