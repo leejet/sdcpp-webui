@@ -8,18 +8,31 @@ interface PromptPreset {
     prompt: string;
 }
 
-const defaultPresets: PromptPreset[] = [{
-    id: "default",
-    name: "General",
-    prompt: "Expand the user's image or video prompt into a detailed, coherent visual description. Preserve the subject, intent, and explicit constraints. Add useful composition, lighting, atmosphere, and visual details without unrelated elements. Return only the enhanced prompt, without explanations, headings, or quotation marks.",
-}];
+const defaultPresetPrompt = "Expand the user's image or video prompt into a detailed, coherent visual description. Preserve the subject, intent, and explicit constraints. Add useful composition, lighting, atmosphere, and visual details without unrelated elements. Return only the enhanced prompt, without explanations, headings, or quotation marks.";
+const defaultPresets: PromptPreset[] = [{ id: "default", name: "General", prompt: defaultPresetPrompt }];
+const legacySystemPromptKey = "sdcpp-webui-enhance-system-prompt";
 
 function normalizePresets(value: unknown): PromptPreset[] {
-    if (Array.isArray(value) && value.every(item => item && typeof item.id === "string" && item.id &&
+    if (Array.isArray(value) && value.length > 0 && value.every(item => item && typeof item.id === "string" && item.id &&
         typeof item.name === "string" && typeof item.prompt === "string") && new Set(value.map(item => item.id)).size === value.length) {
         return value;
     }
     return defaultPresets;
+}
+
+function newPresetId(): string {
+    return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function takeLegacySystemPrompt(): string | null {
+    try {
+        const stored = window.localStorage.getItem(legacySystemPromptKey);
+        window.localStorage.removeItem(legacySystemPromptKey);
+        const value = stored == null ? null : JSON.parse(stored);
+        return typeof value === "string" ? value : null;
+    } catch {
+        return null;
+    }
 }
 
 export function usePromptEnhancement(prompt: Ref<string>, mode: Ref<string>) {
@@ -30,13 +43,31 @@ export function usePromptEnhancement(prompt: Ref<string>, mode: Ref<string>) {
     const model = storedString("model");
     const presets = createStoredRef<PromptPreset[]>("sdcpp-webui-enhance-presets", defaultPresets, normalizePresets);
     const activePresetId = storedString("preset", "default");
-    const activePreset = computed(() => presets.value.find(item => item.id === activePresetId.value));
-    const storedSystemPrompt = createStoredRef<string | null>("sdcpp-webui-enhance-system-prompt", null,
-        (value: unknown) => typeof value === "string" ? value : null);
-    if (storedSystemPrompt.value === null) storedSystemPrompt.value = activePreset.value?.prompt ?? defaultPresets[0].prompt;
-    const systemPrompt = computed({ get: () => storedSystemPrompt.value ?? "", set: (value: string) => { storedSystemPrompt.value = value; } });
-    if (!activePreset.value) activePresetId.value = "";
-    const presetModified = computed(() => Boolean(activePreset.value && activePreset.value.prompt !== systemPrompt.value));
+    // Older versions kept an unsaved system prompt beside the presets; keep its text as a preset.
+    const legacyPrompt = takeLegacySystemPrompt();
+    const legacyBase = presets.value.find(item => item.id === activePresetId.value);
+    if (legacyPrompt?.trim() && legacyPrompt !== legacyBase?.prompt) {
+        const match = presets.value.find(item => item.prompt === legacyPrompt);
+        if (match) {
+            activePresetId.value = match.id;
+        } else {
+            const id = newPresetId();
+            presets.value = [...presets.value, { id, name: legacyBase ? `${legacyBase.name} (edited)` : "Custom", prompt: legacyPrompt }];
+            activePresetId.value = id;
+        }
+    }
+    const activePreset = computed(() => presets.value.find(item => item.id === activePresetId.value) ?? presets.value[0]);
+    if (activePreset.value.id !== activePresetId.value) activePresetId.value = activePreset.value.id;
+
+    function updateActive(patch: Partial<PromptPreset>): void {
+        const id = activePreset.value.id;
+        presets.value = presets.value.map(item => item.id === id ? { ...item, ...patch } : item);
+    }
+
+    const systemPrompt = computed({ get: () => activePreset.value.prompt, set: (value: string) => updateActive({ prompt: value }) });
+    const presetName = computed({ get: () => activePreset.value.name, set: (value: string) => updateActive({ name: value }) });
+    const canDeletePreset = computed(() => presets.value.length > 1);
+    const canResetPreset = computed(() => activePreset.value.id === "default" && activePreset.value.prompt !== defaultPresetPrompt);
     const configured = computed(() => Boolean(baseUrl.value.trim() && model.value.trim() && systemPrompt.value.trim()));
     const enhancing = ref(false);
     const error = ref("");
@@ -46,29 +77,35 @@ export function usePromptEnhancement(prompt: Ref<string>, mode: Ref<string>) {
     let applying = false;
 
     function selectPreset(id: string): void {
-        const preset = presets.value.find(item => item.id === id);
-        activePresetId.value = preset?.id ?? "";
-        if (preset) systemPrompt.value = preset.prompt;
+        if (presets.value.some(item => item.id === id)) activePresetId.value = id;
     }
 
-    function savePreset(name: string): boolean {
-        if (!name.trim() || !systemPrompt.value.trim()) return false;
-        const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        presets.value = [...presets.value, { id, name: name.trim(), prompt: systemPrompt.value }];
-        selectPreset(id);
-        return true;
+    function addPreset(base: string, prompt: string): void {
+        const id = newPresetId();
+        const names = new Set(presets.value.map(item => item.name));
+        let name = base;
+        for (let index = 2; names.has(name); index++) name = `${base} ${index}`;
+        presets.value = [...presets.value, { id, name, prompt }];
+        activePresetId.value = id;
     }
 
-    function updatePreset(): void {
-        if (!activePreset.value || !systemPrompt.value.trim()) return;
-        presets.value = presets.value.map(item => item.id === activePresetId.value
-            ? { ...item, prompt: systemPrompt.value } : item);
+    function createPreset(): void {
+        addPreset("Untitled preset", "");
+    }
+
+    function duplicatePreset(): void {
+        addPreset(`${activePreset.value.name.trim() || "Untitled preset"} copy`, activePreset.value.prompt);
     }
 
     function removePreset(): void {
-        if (!activePreset.value) return;
-        presets.value = presets.value.filter(item => item.id !== activePresetId.value);
-        selectPreset("");
+        if (!canDeletePreset.value) return;
+        const index = presets.value.findIndex(item => item.id === activePreset.value.id);
+        presets.value = presets.value.filter((_, i) => i !== index);
+        activePresetId.value = presets.value[Math.min(index, presets.value.length - 1)].id;
+    }
+
+    function resetPreset(): void {
+        if (canResetPreset.value) updateActive({ prompt: defaultPresetPrompt });
     }
 
     function setPrompt(value: string): void {
@@ -139,8 +176,8 @@ export function usePromptEnhancement(prompt: Ref<string>, mode: Ref<string>) {
     onBeforeUnmount(cancel);
 
     return reactive({
-        baseUrl, apiKey, model, systemPrompt, presets, activePresetId, activePreset, presetModified, configured,
-        enhancing, error, canRestore, selectPreset, savePreset, updatePreset, removePreset, enhance, cancel, restore,
+        baseUrl, apiKey, model, systemPrompt, presetName, presets, activePresetId, canDeletePreset, canResetPreset, configured,
+        enhancing, error, canRestore, selectPreset, createPreset, duplicatePreset, removePreset, resetPreset, enhance, cancel, restore,
     });
 }
 
