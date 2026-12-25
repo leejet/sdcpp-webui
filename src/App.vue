@@ -26,7 +26,7 @@ import { availableCacheModes, featuresForMode, supportsEta, supportsFlowShift, u
 import { droppedDglScript } from "./lib/dglMedia";
 import { dglSessionKey } from "./lib/dglSession";
 import { assignImageEntries, clearImageEntries, filesToImageEntries, removeImageEntry } from "./lib/images";
-import { createStoredRef, normalizePollIntervalMs, normalizePreviewInterval } from "./lib/settings";
+import { createStoredRef, normalizePollIntervalMs, normalizePreviewInterval, normalizeVaeTiling } from "./lib/settings";
 import { getNotificationPermission, isNotificationSupported, requestNotificationPermission, sendBrowserNotification } from "./lib/notifications";
 import { useLoraSelection } from "./lib/lora-selection";
 import { useTheme } from "./lib/theme";
@@ -43,6 +43,7 @@ import type {
     Job,
     SampleParams,
     FormLoraEntry,
+    VaeTilingParams,
 } from "./lib/types";
 
 const brandIcon = `data:image/svg+xml,${encodeURIComponent(brandSvg)}`;
@@ -52,6 +53,8 @@ const serverAuthRevision = ref(0);
 const pollIntervalMs = createStoredRef<number>("sdcpp-webui-poll-interval-ms", 100, normalizePollIntervalMs);
 const preferredPreviewMode = createStoredRef<string>("sdcpp-webui-preview-mode", "none", (value: unknown) => typeof value === "string" ? value : "none");
 const previewInterval = createStoredRef<number>("sdcpp-webui-preview-interval", 1, normalizePreviewInterval);
+// Null until the user changes a tiling setting, so server defaults apply first.
+const savedVaeTiling = createStoredRef<VaeTilingParams | null>("sdcpp-webui-vae-tiling", null, normalizeVaeTiling);
 const notifyOnCompletion = createStoredRef<boolean>("sdcpp-webui-notify-on-completion", false, (value: unknown) => typeof value === "boolean" ? value : false);
 const notificationPermission = ref<NotificationPermission | "unsupported">(getNotificationPermission());
 const notificationSupported = computed(() => isNotificationSupported());
@@ -445,6 +448,14 @@ function applyForm(nextForm: GenerationForm): void {
     deepAssign(form, createBlankForm(), nextForm);
 }
 
+function saveVaeTiling(): void {
+    savedVaeTiling.value = { ...form.vae_tiling_params };
+}
+
+function restoreVaeTiling(): void {
+    if (savedVaeTiling.value) form.vae_tiling_params = { ...savedVaeTiling.value };
+}
+
 function updateCatalogRecipe(recipe: Recipe | null): void {
     if (selectedRecipe.value) {
         selectedRecipe.value = recipe;
@@ -496,6 +507,7 @@ async function refreshCapabilities(preserveMessage = false): Promise<void> {
             defaults.prompt = form.prompt || defaults.prompt;
             defaults.negative_prompt = form.negative_prompt || defaults.negative_prompt;
             applyForm(defaults);
+            restoreVaeTiling();
             if (selectedRecipe.value && applyRecipeDefaultsOnSelect.value) applyRecipeDefaults(form, selectedRecipe.value.defaults);
             videoLength.resetDuration();
         }
@@ -536,6 +548,7 @@ function syncGenerationMode(mode: GenerationMode): void {
         const draft = modeDrafts.get(mode) || formFromCapabilities({ ...capabilities.value, current_mode: mode === "video" ? "vid_gen" : "img_gen" });
         // Media decoding owns object URLs; keep video/audio references alive across mode switches.
         Object.assign(form, draft, { ref_video: form.ref_video, ref_audio: form.ref_audio });
+        restoreVaeTiling();
         if (mode === "video" && !modeDrafts.has(mode)) videoLength.resetDuration();
     }
     generationMode.value = mode;
@@ -1055,7 +1068,7 @@ onBeforeUnmount(() => {
                     <div id="notification-status" class="hint settings__notification-status">{{ notificationStatusMessage }}</div>
                 </fieldset>
 
-                <fieldset v-if="hasFeature('vae_tiling')" class="settings__group stack-top">
+                <fieldset v-if="hasFeature('vae_tiling')" class="settings__group stack-top" @input="saveVaeTiling" @change="saveVaeTiling">
                     <legend>VAE Tiling</legend>
                     <label class="checkbox"><input v-model="form.vae_tiling_params.enabled" type="checkbox" /><span>Enabled</span></label>
                     <div class="settings__grid stack-top">
