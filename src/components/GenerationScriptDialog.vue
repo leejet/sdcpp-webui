@@ -69,6 +69,24 @@ async function copy(): Promise<void> {
     }
 }
 
+function downloadName(): string {
+    const base = name.value.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "export";
+    return base.toLowerCase().endsWith(".dgl") ? base : `${base}.dgl`;
+}
+
+function download(): void {
+    if (!script.value) return;
+    const url = URL.createObjectURL(new Blob([script.value.source], { type: "text/plain;charset=utf-8" }));
+    try {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = downloadName();
+        link.click();
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
 async function open(): Promise<void> {
     const current = script.value;
     if (!current || opening.value) return;
@@ -97,9 +115,11 @@ defineExpose({ show, showSaved });
             <p v-if="message" class="hint" role="status">{{ message }}</p>
             <template v-if="script">
                 <pre class="generation-script__source" tabindex="0" aria-label="DGL source">{{ script.source }}</pre>
+                <p v-for="warning in script.warnings || []" :key="warning" class="hint generation-script__warning" role="status">{{ warning }}</p>
                 <div class="generation-script__actions">
                     <span class="hint" role="status">{{ copyStatus }}</span>
                     <button class="btn-ghost generation-script__button" type="button" @click="copy">Copy</button>
+                    <button class="btn-secondary generation-script__button" type="button" @click="download">Download .dgl</button>
                     <button class="btn generation-script__button" type="button" :disabled="opening" @click="open">{{ openLabel }}</button>
                 </div>
             </template>
@@ -125,6 +145,7 @@ defineExpose({ show, showSaved });
     border-radius: var(--radius-sm);
 }
 .generation-script__actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.generation-script__warning { margin: 10px 0 0; }
 .generation-script__actions .hint { margin: 0 auto 0 0; }
 .generation-script__button { padding: 6px 14px; font-size: 13px; line-height: 18px; }
 .generation-details__body > .hint { margin: 0; }

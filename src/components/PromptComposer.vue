@@ -18,6 +18,8 @@ const props = defineProps<{
     modelSelected: boolean;
     disabled: boolean;
     busy: boolean;
+    exporting?: boolean;
+    exportEnabled?: boolean;
     canCancel: boolean;
     cancelling: boolean;
     hasLoras: boolean;
@@ -34,6 +36,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
     (event: "generate"): void;
+    (event: "export-dgl"): void;
     (event: "cancel"): void;
     (event: "enhancement-settings"): void;
     (event: "resize", size: Dimensions): void;
@@ -171,7 +174,10 @@ defineExpose({
                 <button class="composer-chip" type="button" :aria-expanded="activePanel === 'advanced'" aria-controls="composer-panel" @click="open('advanced', $event)">More <span aria-hidden="true">···</span></button>
             </div>
             <button v-if="busy" class="btn-danger composer-submit" type="button" :disabled="!canCancel || cancelling" @click="emit('cancel')">{{ cancelling ? 'Cancelling…' : 'Cancel' }}</button>
-            <button v-else class="btn composer-submit" type="button" :disabled="disabled || enhancement.enhancing || Boolean(sizeError)" @click="submit()">{{ buttonLabel }}</button>
+            <template v-else>
+                <button v-if="exportEnabled" class="btn-secondary composer-export" type="button" :disabled="disabled || exporting || enhancement.enhancing || Boolean(sizeError)" title="Render the current settings as a standalone DGL script" @click="emit('export-dgl')">{{ exporting ? 'Exporting…' : 'Export DGL' }}</button>
+                <button class="btn composer-submit" type="button" :disabled="disabled || enhancement.enhancing || Boolean(sizeError)" @click="submit()">{{ buttonLabel }}</button>
+            </template>
         </div>
         <div class="composer-caption" aria-live="polite">
             <span v-if="sizeError" class="composer-error">{{ sizeError }}</span>

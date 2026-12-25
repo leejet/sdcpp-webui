@@ -147,6 +147,7 @@ export interface MediaOutput {
 export interface Capabilities {
   generation_features?: GenerationFeatures;
   generation_model_selection?: boolean;
+  dgl_export?: boolean;
   media_view?: boolean;
   media_output?: MediaOutput;
   runtime?: ModelStatus;
@@ -321,6 +322,12 @@ export interface DglMedia {
 
 export interface DglSource {
     source: string;
+    warnings?: string[];
+}
+
+export interface DglExportResult {
+    source: string;
+    warnings?: string[];
 }
 
 export type DglSourceInspection = ({ status: "found" } & DglSource) | { status: "missing" | "unsupported" | "invalid" };

@@ -19,7 +19,7 @@ import ImageCompare from "./components/ImageCompare.vue";
 import GeneratingCanvas from "./components/GeneratingCanvas.vue";
 import DglWorkspace from "./components/DglWorkspace.vue";
 import GenerationScriptDialog from "./components/GenerationScriptDialog.vue";
-import { cancelJob, getCapabilities, getJob, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
+import { cancelJob, exportDglScript, getCapabilities, getJob, readServerApiKey, saveServerApiKey, submitImageJob, submitVideoJob } from "./lib/api";
 import type { DglSource } from "./lib/types";
 import { applyRecipeDefaults, buildRequestBodyForMode, createBlankForm, formFromCapabilities } from "./lib/form";
 import { availableCacheModes, featuresForMode, supportsEta, supportsFlowShift, usesSCM } from "./lib/generation-features";
@@ -129,6 +129,7 @@ const modeDrafts = new Map<GenerationMode, GenerationForm>();
 const videoInput = useMediaInput("video", toRef(form, "ref_video"));
 const audioInput = useMediaInput("audio", toRef(form, "ref_audio"));
 const submitting = ref(false);
+const exporting = ref(false);
 
 let pollTimer = 0;
 let elapsedTimer = 0;
@@ -684,21 +685,19 @@ async function pollJob(id: string): Promise<void> {
     }
 }
 
-async function generate(): Promise<void> {
-    if (!canGenerate.value || isJobRunning.value || mediaProcessing.value || submitting.value) return;
+function buildCurrentRequest(): { mode: GenerationMode; request: ReturnType<typeof buildRequestBodyForMode>; body: Record<string, unknown> } | undefined {
     const model = useSelectedRecipe.value && selectedRecipe.value
         ? { recipe: selectedRecipe.value.id, models: { ...modelSelection.value } }
         : undefined;
     if (model && !capabilities.value?.generation_model_selection) {
         setMessage("Recipe selection in generation requires a server that supports it.", "error");
-        return;
+        return undefined;
     }
     const mode = generationMode.value;
     const size = generationSize.value;
     const invalidSize = dimensionError(size, capabilities.value?.limits, dimensionMultiple.value);
-    if (invalidSize) { setMessage(invalidSize, "error"); return; }
-    if (mode === "video" && videoLength.error) { setMessage(videoLength.error, "error"); return; }
-    submitting.value = true;
+    if (invalidSize) { setMessage(invalidSize, "error"); return undefined; }
+    if (mode === "video" && videoLength.error) { setMessage(videoLength.error, "error"); return undefined; }
     try {
         const request = buildRequestBodyForMode(mode, {
             ...form,
@@ -714,10 +713,42 @@ async function generate(): Promise<void> {
         } else if (presetSigmaSteps.value) {
             request.sample_params.custom_sigmas = [];
         }
+        return { mode, request, body: model ? { ...request, model } : request };
+    } catch (error) {
+        setMessage(error instanceof Error ? error.message : String(error), "error");
+        return undefined;
+    }
+}
+
+async function exportDgl(): Promise<void> {
+    if (!capabilities.value?.dgl_export || !canGenerate.value || isJobRunning.value || mediaProcessing.value || submitting.value || exporting.value) return;
+    const built = buildCurrentRequest();
+    if (!built) return;
+    exporting.value = true;
+    try {
+        clearMessage();
+        const result = await exportDglScript(baseUrl.value, built.mode === "video" ? "vid_gen" : "img_gen", built.body);
+        scriptDialog.value?.show(
+            { source: result.source, warnings: result.warnings },
+            selectedRecipe.value?.id || "sdcpp-export",
+        );
+    } catch (error) {
+        setMessage(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+        exporting.value = false;
+    }
+}
+
+async function generate(): Promise<void> {
+    if (!canGenerate.value || isJobRunning.value || mediaProcessing.value || submitting.value) return;
+    const built = buildCurrentRequest();
+    if (!built) return;
+    const { mode, request, body } = built;
+    submitting.value = true;
+    try {
         await ensureNotificationPermission();
         clearMessage();
         startElapsedTimer();
-        const body = model ? { ...request, model } : request;
         const job = mode === "video"
             ? await submitVideoJob(baseUrl.value, body)
             : await submitImageJob(baseUrl.value, body);
@@ -1159,14 +1190,15 @@ onBeforeUnmount(() => {
             </section>
             <PromptComposer ref="composer" :form="form" :mode="generationMode" :model-label="selectedRecipe?.name || (defaultModelConfigured ? modelName : 'Choose model')"
                 :enhancement="enhancement" @enhancement-settings="openEnhancementSettings"
-                :model-selected="canGenerate" :disabled="!canGenerate || mediaProcessing || submitting || (generationMode === 'video' && Boolean(videoLength.error))" :busy="isJobRunning"
+                :model-selected="canGenerate" :disabled="!canGenerate || mediaProcessing || submitting || exporting || (generationMode === 'video' && Boolean(videoLength.error))" :busy="isJobRunning"
+                :exporting="exporting" :export-enabled="Boolean(capabilities?.dgl_export)"
                 :video-summary="videoLength.summary" :video-details="videoLength.details"
                 :fixed-sigma-steps="fixedSigmaSteps"
                 :can-cancel="canCancelCurrentJob" :cancelling="cancelling || Boolean(currentJob?.cancel_requested)"
                 :has-loras="showLoras" :lora-count="loras.filter(item => item.path).length"
                 :limits="capabilities?.limits" :size="generationSize" :size-multiple="dimensionMultiple" :recommended="recommendedDimensions"
                 :input-resolution="inputResolution" :following-input-size="followInputSize"
-                @resize="setGenerationSize" @follow-input-size="followInputSize = true" @generate="generate" @cancel="cancelCurrentJob"
+                @resize="setGenerationSize" @follow-input-size="followInputSize = true" @generate="generate" @export-dgl="exportDgl" @cancel="cancelCurrentJob"
                 @dragover="onReferenceDragover" @drop="onReferenceDrop">
                 <template #inputs>
                     <ReferenceInputs :form="form" :mode="generationMode" :features="generationFeatures"
