@@ -1196,11 +1196,13 @@ watch([modelInputs, () => props.serverAuthRevision], reloadModelFiles, { immedia
 .dgl-models { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px 12px; }
 .dgl-models__list { grid-column: 1 / -1; }
 .dgl-params .panel-title { font-size: 11px; }
-.dgl-params__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 12px; align-items: start; }
+.dgl-params__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px 12px; align-items: end; }
 .dgl-param { gap: 6px; min-width: 0; }
 .dgl-param__label { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
-.dgl-param__label label { white-space: nowrap; }
+.dgl-param__label label { overflow-wrap: anywhere; }
 .dgl-param__hint {
+    flex-shrink: 0;
+    max-width: 50%;
     overflow: hidden;
     color: var(--muted);
     font-size: 11px;
