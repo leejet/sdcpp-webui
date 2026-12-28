@@ -1,4 +1,6 @@
 import { type Ref, ref, watch } from "vue";
+import { createBlankForm } from "./form-defaults";
+import type { VaeTilingParams } from "./types";
 
 export function normalizePreviewInterval(value: unknown): number {
     const numeric = Number(value);
@@ -11,6 +13,20 @@ export function normalizePollIntervalMs(value: unknown): number {
         return 100;
     }
     return Math.max(1, Math.round(numeric));
+}
+
+export function normalizeVaeTiling(value: unknown): VaeTilingParams | null {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return null;
+    }
+    const stored = value as Record<string, unknown>;
+    const params = createBlankForm().vae_tiling_params;
+    params.enabled = stored.enabled === true;
+    for (const key of ["tile_size_w", "tile_size_h", "target_overlap", "rel_size_w", "rel_size_h"] as const) {
+        const numeric = stored[key];
+        if (typeof numeric === "number" && Number.isFinite(numeric)) params[key] = numeric;
+    }
+    return params;
 }
 
 type StorageName = "localStorage" | "sessionStorage";

@@ -29,7 +29,7 @@ The current UI supports:
 - a dedicated LoRA button with a selection count; selections, multipliers, and high-noise targets are saved locally per server and recipe, and unavailable entries are retained but excluded from generation
 - init image, end image, mask image, control image, control frames, and reference images
 - original reference video and audio file inputs, with browser-side decoding and optional video soundtrack conditioning
-- VAE tiling controls
+- VAE tiling controls; changes are saved locally, and server defaults apply until then
 - cache controls
 - job polling, cancellation, image preview, and video or animated WebP preview
 - live preview mode and step interval always available in Settings, even before selecting a recipe, and saved locally; unsupported modes temporarily fall back to disabled without overwriting the saved preference
